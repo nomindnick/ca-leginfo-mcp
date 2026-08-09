@@ -272,3 +272,95 @@ def test_merge_ops_absorbs_short_equal_runs():
     ops3 = [("replace", 0, 2, 0, 2), ("equal", 2, 5, 2, 5),
             ("delete", 5, 7, 5, 5)]
     assert _merge_ops(ops3) == ops3
+
+
+def test_moved_provision_annotated_exact():
+    """A provision that relocates verbatim renders as strikeout+insert
+    (order-preserving alignment, by design) but both lines carry
+    `[moved]` and both change entries moved=True (LEG-6 mitigation)."""
+    prov = ("(f) A relocated provision long enough to clear the "
+            "moved-detection floor, reciting duties, obligations, and "
+            "procedures in sufficient detail to be unmistakably itself.")
+    old = f"(a) Alpha. {prov} (b) Beta. (c) Gamma. (d) Delta."
+    new = f"(a) Alpha. (b) Beta. (c) Gamma. (d) Delta. {prov}"
+    r = redline(old, new)
+    moved = [c for c in r.changes if c.moved]
+    assert {c.kind for c in moved} == {"deleted_provision",
+                                       "new_provision"}
+    assert len(moved) == 2
+    assert r.markdown.count("`[moved]`") == 2
+    assert f"~~{prov}~~ `[moved]`" in r.markdown
+    assert f"*{prov}* `[moved]`" in r.markdown
+
+
+def test_moved_provision_annotated_when_renumbered():
+    """Renumbered during the move ('(f)' -> '(e)') with the body
+    otherwise byte-identical: annotated — the designator is stripped
+    before the exact comparison. The report's Brown Act case, a
+    subparagraph relocated across a deleted block during
+    restructuring."""
+    prov_old = ("(f) This paragraph shall not affect the public's right "
+                "under the public records law to inspect or copy records "
+                "retained in the ordinary course of agency business.")
+    prov_new = ("(e) This paragraph shall not affect the public's right "
+                "under the public records law to inspect or copy records "
+                "retained in the ordinary course of agency business.")
+    old = f"(a) Alpha. {prov_old} (b) Beta. (c) Gamma. (d) Delta."
+    new = f"(a) Alpha. (b) Beta. (c) Gamma. (d) Delta. {prov_new}"
+    r = redline(old, new)
+    assert sum(c.moved for c in r.changes) == 2
+    assert r.markdown.count("`[moved]`") == 2
+
+
+def test_short_relocations_not_annotated():
+    """Short provisions match each other spuriously; below the floor no
+    move is claimed and the markdown carries no marker."""
+    old = "(a) Alpha stays here. (b) Reserved. (c) Gamma is long enough."
+    new = "(a) Alpha stays here. (c) Gamma is long enough. (b) Reserved."
+    r = redline(old, new)
+    assert not any(c.moved for c in r.changes)
+    assert "[moved]" not in r.markdown
+
+
+def test_unrelated_delete_and_insert_not_marked_moved():
+    old = ("(a) Alpha. (b) The auditor shall certify each claim within "
+           "thirty days of presentation and report it to the board.")
+    new = ("(a) Alpha. (b) Members may appear by teleconference from "
+           "any publicized location open to members of the public.")
+    r = redline(old, new)
+    assert not any(c.moved for c in r.changes)
+    assert "[moved]" not in r.markdown
+
+
+def test_amended_provision_never_marked_moved():
+    """The round-1 adversarial pass's BPC 1300 class: a provision whose
+    body CHANGED (a fee amount) while staying ~95% similar must render
+    as an ordinary amendment, never `[moved]` — the marker promises
+    'text otherwise unchanged', and a fuzzy tier broke that promise on
+    half of real occurrences."""
+    prov_old = ("(5) Between 50,001 and 75,000, inclusive, tests: one "
+                "thousand seven hundred sixty dollars ($1,760), payable "
+                "on or before the anniversary date of licensure.")
+    prov_new = ("(5) Between 50,001 and 75,000, inclusive, tests: two "
+                "thousand seven hundred dollars ($2,700), payable "
+                "on or before the anniversary date of licensure.")
+    old = f"(a) Alpha. {prov_old} (b) Beta. (c) Gamma. (d) Delta."
+    new = f"(a) Alpha. (b) Beta. (c) Gamma. (d) Delta. {prov_new}"
+    r = redline(old, new)
+    assert not any(c.moved for c in r.changes)
+    assert "[moved]" not in r.markdown
+
+
+def test_duplicate_moved_provisions_pair_one_to_one():
+    """Two identical relocated provisions consume two insertions; a
+    third copy on one side only stays unmarked."""
+    p = ("(x) A boilerplate provision easily long enough to clear the "
+         "eighty character moved-detection floor for this test.")
+    old = f"(a) Alpha. {p} {p} {p} (b) Beta. (c) Gamma. (d) Delta."
+    new = f"(a) Alpha. (b) Beta. (c) Gamma. (d) Delta. {p} {p}"
+    r = redline(old, new)
+    assert sum(1 for c in r.changes
+               if c.moved and c.kind == "deleted_provision") == 2
+    assert sum(1 for c in r.changes
+               if c.moved and c.kind == "new_provision") == 2
+    assert r.markdown.count("`[moved]`") == 4

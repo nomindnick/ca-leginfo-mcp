@@ -197,8 +197,12 @@ def compare_section_versions(code: str, section: str,
     prior operative version → current law (the zero-argument redline);
     with only to_ref a measure, current law → its proposed text. Sunset
     branches resolve via the section's history-note chain; parallel
-    variants are always listed, never silently picked. Identical
-    endpoints return an affirmative no-change statement.
+    variants are always listed, never silently picked, and each endpoint
+    reports its selection_method. A top-level `warnings` list flags
+    picks that fell back to print order and baselines that never became
+    operative law; endpoints carry their operative/sunset clauses
+    verbatim. Identical endpoints return an affirmative no-change
+    statement.
     """
     return texttools.compare_section_versions(_get_dbs(), code, section,
                                               from_ref, to_ref)
@@ -207,21 +211,26 @@ def compare_section_versions(code: str, section: str,
 @mcp.tool(structured_output=True)
 def compare_bill_versions(measure: str, session: str | None = None,
                           from_version: str | int | None = None,
-                          to_version: str | int | None = None) -> dict[str, Any]:
+                          to_version: str | int | None = None,
+                          section_filter: str | None = None) -> dict[str, Any]:
     """Redline between two prints of one bill — what changed as it moved
     through the process. Reproduce the markdown verbatim.
 
     Defaults to the latest print vs. its predecessor; any pair works
     (introduced vs. chaptered answers "what changed overall"). Title +
     digest edits come first as their own part — Legislative Counsel's
-    own summary of the change — then the body redline. Version args as
-    in get_bill_text. Pair with get_bill_analyses' amendment_date for
-    "when did this phrase enter and what did the committee say".
-    Pre-1999 archive sessions are chaptered-only, so no version pairs
-    exist there.
+    own summary of the change — then the body redline. When the body
+    redline exceeds the serving limit, the response carries a
+    sections_index instead; re-query with `section_filter` ("GOV 54953")
+    to redline just that code section's blocks across the two prints.
+    Version args as in get_bill_text. Pair with get_bill_analyses'
+    amendment_date for "when did this phrase enter and what did the
+    committee say". Pre-1999 archive sessions are chaptered-only, so no
+    version pairs exist there.
     """
     return texttools.compare_bill_versions(_get_dbs(), measure, session,
-                                           from_version, to_version)
+                                           from_version, to_version,
+                                           section_filter)
 
 
 @mcp.custom_route("/health", methods=["GET"])
@@ -234,10 +243,14 @@ async def health(request):
         with dbs.current() as con:
             meta = dict(con.execute(
                 "SELECT key, value FROM meta WHERE key IN "
-                "('law_extract_date', 'bill_extract_date', 'build_utc')"))
+                "('law_extract_date', 'bill_extract_date', 'build_utc', "
+                "'law_source_modified')"))
     except Exception as e:  # noqa: BLE001 — health must answer, not raise
         return JSONResponse({"ok": False, "error": repr(e)}, status_code=503)
-    return JSONResponse({"ok": True, "archive": dbs.has_archive, **meta})
+    # Older artifacts store "" for meta keys they predate — absent beats
+    # empty in a health readout.
+    return JSONResponse({"ok": True, "archive": dbs.has_archive,
+                         **{k: v for k, v in meta.items() if v}})
 
 
 def main(argv: list[str] | None = None) -> None:

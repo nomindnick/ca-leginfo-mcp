@@ -21,6 +21,17 @@ or*`). Legal redlines need structure first:
 4. Word-diff only within paired segments; absorb equal runs of ≤2 tokens
    between adjacent changes (the matcher anchoring on a stray "of" would
    otherwise split one logical replacement into three hunks).
+5. Annotate relocations: a deleted provision that reappears as an
+   insertion with its body EXACTLY unchanged (only the leading
+   subdivision designator may differ — a renumber) gets `[moved]`
+   appended to both redline lines and ``moved: true`` on both change
+   entries. Pairing is order-preserving by design (step 3), so a
+   provision that crossed others during a renumbering renders as
+   strikeout + insert; the marker tells the reader it relocated or
+   renumbered without textual change. Exact match only — the 2026-08
+   adversarial pass measured a 0.9-similarity tier marking substantive
+   amendments (fee increases, may→shall) as "moved" on half of real
+   occurrences; a missed move is cosmetic, a false one lies.
 
 Contract fixtures: the Gov. Code § 54953 version chain in
 tests/fixtures/sec54953/ (sunset branches, double-jointing, a wholesale
@@ -78,12 +89,15 @@ class Change:
     kind: "edit" (word-level change within a paired segment),
     "new_provision" / "deleted_provision" (whole unpaired segment —
     the provision text is self-locating, so no context is attached).
+    moved: this provision relocated rather than changed — its
+    counterpart entry carries the same flag.
     """
     kind: str
     deleted: str | None = None
     added: str | None = None
     context_before: str = ""
     context_after: str = ""
+    moved: bool = False
 
 
 @dataclass
@@ -183,6 +197,50 @@ def _pair(olds: list[str],
     return pairs
 
 
+# Moved-provision floor: short provisions ("(b) Reserved.") recur as
+# boilerplate and would pair spuriously even under exact matching. The
+# floor applies to the body AFTER the designator strip.
+_MOVED_MIN = 80
+
+# Leading subdivision-designator run: "(f) ", "(3)(A) ". Stripping it
+# before comparison is what lets a pure renumber ("(f) text" ->
+# "(e) text") count as a move while ANY body change disqualifies.
+_LEAD_MARKS = re.compile(r"^(?:\([a-zA-Z0-9]{1,4}\)\s*)+")
+
+
+def _annotate_moves(lines: list[str], changes: list[Change]) -> None:
+    """Flag deleted provisions that reappear as insertions with their
+    body EXACTLY unchanged (leading designator aside): `[moved]` on both
+    redline lines, moved=True on both change entries. Exact match only,
+    one-to-one, O(n) — see module docstring for why no similarity tier."""
+    def body(text: str) -> str:
+        return _LEAD_MARKS.sub("", text)
+
+    ins_at: dict[str, list[Change]] = {}
+    for c in changes:
+        if c.kind == "new_provision" and len(body(c.added)) >= _MOVED_MIN:
+            ins_at.setdefault(body(c.added), []).append(c)
+    if not ins_at:
+        return
+    line_at: dict[str, list[int]] = {}
+    for i, ln in enumerate(lines):
+        line_at.setdefault(ln, []).append(i)
+    for d in changes:
+        if d.kind != "deleted_provision" or \
+                len(body(d.deleted)) < _MOVED_MIN:
+            continue
+        matches = ins_at.get(body(d.deleted))
+        if not matches:
+            continue
+        n = matches.pop(0)
+        d.moved = n.moved = True
+        for text in (f"~~{d.deleted}~~", f"*{n.added}*"):
+            idxs = line_at.get(text)
+            if idxs:
+                i = idxs.pop(0)
+                lines[i] = f"{lines[i]} `[moved]`"
+
+
 def redline(old: str, new: str) -> Redline:
     """Markdown redline of two statute/bill texts, one line per segment,
     plus the structured change list. Whitespace-insensitive throughout."""
@@ -216,4 +274,5 @@ def redline(old: str, new: str) -> Redline:
                     marked, ch = _word_diff(olds[oi], news[nj])
                     lines.append(marked)
                     changes.extend(ch)
+    _annotate_moves(lines, changes)
     return Redline(markdown="\n".join(lines), changes=changes)

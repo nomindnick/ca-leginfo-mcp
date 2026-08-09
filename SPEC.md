@@ -338,6 +338,60 @@ infer it from an empty diff. Ambiguous refs resolve deterministically
 with a warning naming the alternatives (the `chapter_to_bill` idiom).
 Pre-1999 bill-version comparison: unavailable-with-coverage-statement.
 
+### Post-pilot fixes (2026-08-09 bug report, LEG-1…8)
+
+- **Variant selection is auditable and cross-checked (LEG-1).** Every
+  tool-9 endpoint reports `selection_method` (`history_note` /
+  `lineage_match` / `explicit_ref` / `first_printed` / `only_block`;
+  current-law rows: `first_active` / `only_version`). When the
+  history-note chain fails and both refs are chapters, the to-block is
+  picked by its lineage parenthetical citing the from chapter, and the
+  act section that lineage names picks the from block — a chaining pair
+  by the prints' own record. Only when nothing chains does print order
+  decide, and that fallback is promoted from `notes[]` to a top-level
+  `warnings` entry ("may pair unrelated statutory branches").
+- **Operative windows are surfaced, not computed (LEG-2).** Endpoints
+  carry their `shall become operative` / `shall remain in effect only
+  until` clauses verbatim (`operative_clauses`). One computation is
+  made: a prior version superseded on or before its own operative date
+  gets `never_operative: true` and a warning — the diff is what the act
+  changed on paper, not a transition between laws in force. The
+  supersession date is the LATER of the note's "Effective" and any
+  act-level "Operative … pursuant to Sec. N" date (an act effective
+  Jan 1 but operative a year later leaves the baseline governing in
+  between — the PEN 290.46 shape). The zero-argument default stays
+  last-*enacted* (the note's parenthetical is the legal record of what
+  the operative chapter amended).
+- **Tool 10 takes `section_filter` (LEG-4).** Filtered compares redline
+  one code section's blocks across the two prints (paired by lineage,
+  then heading, then print order; one-sided blocks render whole). Block
+  PRESENCE is itself a change: a one-sided entry is never `identical`,
+  and a one-sided repeal block — empty body by construction — states
+  that the print newly repeals the section rather than rolling up as
+  "no textual change". Body refusals carry the to-print's
+  `sections_index` and point at `section_filter`, never at the pre-V2
+  manual workflow.
+- **`changes[]` is clipped beside a served redline (LEG-5).** Whole-
+  provision entries truncate to 200 chars (`truncated: true`) when the
+  full redline is present; where the change list is the primary payload
+  (redline over the cap) it stays full.
+- **Relocations are marked (LEG-6, cheap variant).** A deleted provision
+  reappearing as an insertion with its body byte-identical after the
+  leading subdivision designator (i.e. relocated or renumbered, text
+  otherwise unchanged) gets `` `[moved]` `` on both redline lines and
+  `moved: true` on both change entries (exact match only, ≥ 80 chars —
+  the adversarial pass measured a 0.9-similarity tier marking
+  substantive amendments as moves on half of real occurrences). Full
+  hierarchy-aware alignment remains deferred.
+- **The verbatim-reproduction note is scoped to display (LEG-7)** and
+  permits prose summaries alongside — never in place of — the redline.
+- **Mirror recency is distinguishable from data recency (LEG-8).**
+  `meta.law_source_modified` records the publisher's law-zip timestamp
+  (from the nightly fetch sidecar); the envelope serves it and emits a
+  `staleness_warning` past 10 days. `law_extract_date` remains
+  max(trans_update) — data recency, which legitimately goes quiet for
+  weeks mid-session.
+
 ## 13. V2 data-handling rules (spike traps)
 
 - The first enacting section prints `SECTION 1.` (no dot after SECTION);

@@ -129,6 +129,29 @@ def fetch(name: str, dest: Path, *, conditional: bool = False) -> bool:
     return True
 
 
+def law_zip_modified(law_zip: Path) -> str | None:
+    """The publisher's timestamp of the law zip actually consumed
+    ("YYYY-MM-DD HH:MM:SS" UTC), from the fetch sidecar — mirror
+    recency, distinct from the data's own extract dates (LEG-8). A 304
+    keeps the previous sidecar, which is exactly right: the cached copy
+    is still the one published then."""
+    sidecar = law_zip.with_name(law_zip.name + ".lastmod")
+    if not sidecar.exists():
+        return None
+    raw = sidecar.read_text().strip()
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+    except (ValueError, TypeError):
+        log.warning("unparseable .lastmod sidecar: %r", raw)
+        return None
+    if dt.tzinfo is None:
+        # An HTTP date without a zone is UTC by RFC 9110; astimezone()
+        # on a naive datetime would reinterpret it in container-local
+        # time instead.
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def main() -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -140,6 +163,7 @@ def main() -> int:
     law_name = detect_law_zip_name()
     law_zip = work / law_name
     fetch(law_name, law_zip, conditional=True)
+    law_modified = law_zip_modified(law_zip)
 
     day, _ = freshest_daily()
     daily_zip = work / "daily.zip"
@@ -150,7 +174,8 @@ def main() -> int:
     out_tmp = work / "current.new.db"
     out_tmp.unlink(missing_ok=True)
     report = build_current_db(
-        law_zip, out_tmp, bill_zip=daily_zip, incremental_zip=inc_zip)
+        law_zip, out_tmp, bill_zip=daily_zip, incremental_zip=inc_zip,
+        law_source_modified=law_modified)
 
     previous = work / "current.db"
     sanity = check_db(out_tmp, previous if previous.exists() else None)

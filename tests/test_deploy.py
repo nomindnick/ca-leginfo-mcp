@@ -31,6 +31,63 @@ def test_last_modified_parsing():
     assert nightly._last_modified({}) is None
 
 
+def test_law_zip_modified_from_sidecar(tmp_path):
+    """LEG-8: the fetch sidecar's HTTP date becomes the meta timestamp;
+    a missing or garbled sidecar degrades to None, never raises; a
+    zoneless HTTP date is UTC per RFC 9110 (never container-local)."""
+    zip_path = tmp_path / "pubinfo_2025.zip"
+    assert nightly.law_zip_modified(zip_path) is None
+    sidecar = tmp_path / "pubinfo_2025.zip.lastmod"
+    sidecar.write_text("Mon, 03 Aug 2026 04:25:31 GMT\n")
+    assert nightly.law_zip_modified(zip_path) == "2026-08-03 04:25:31"
+    sidecar.write_text("Mon, 03 Aug 2026 04:25:31")  # no zone -> UTC
+    assert nightly.law_zip_modified(zip_path) == "2026-08-03 04:25:31"
+    sidecar.write_text("not a date")
+    assert nightly.law_zip_modified(zip_path) is None
+
+
+def test_nightly_main_threads_law_source_modified(tmp_path, monkeypatch):
+    """LEG-8's single integration point: main() must pass the sidecar
+    timestamp into build_current_db (round-1 adversarial finding: with
+    the kwarg deleted, the suite stayed green)."""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(nightly, "detect_law_zip_name",
+                        lambda: "pubinfo_2025.zip")
+
+    def fake_fetch(name, dest, *, conditional=False):
+        dest.write_bytes(b"zip")
+        if conditional:
+            dest.with_name(dest.name + ".lastmod").write_text(
+                "Mon, 03 Aug 2026 04:25:31 GMT")
+        return True
+
+    monkeypatch.setattr(nightly, "fetch", fake_fetch)
+    monkeypatch.setattr(nightly, "freshest_daily", lambda: ("Mon", 0.0))
+    seen = {}
+
+    def fake_build(law_zip, out, **kw):
+        seen.update(kw)
+        out.write_bytes(b"db")
+        return SimpleNamespace(to_json=lambda: "{}",
+                               law_extract_date="L",
+                               bill_extract_date="B")
+
+    monkeypatch.setattr(nightly, "build_current_db", fake_build)
+    monkeypatch.setattr(nightly, "check_db",
+                        lambda *a, **k: SimpleNamespace(
+                            ok=True, checks=[], warnings=[],
+                            to_json=lambda: "{}"))
+    monkeypatch.setenv("R2_BUCKET", "test")
+    monkeypatch.setattr(nightly.r2sync, "client", lambda: SimpleNamespace(
+        put_object=lambda **k: None))
+    monkeypatch.setattr(nightly.r2sync, "upload",
+                        lambda s3, src, key: None)
+    assert nightly.main() == 0
+    assert seen["law_source_modified"] == "2026-08-03 04:25:31"
+
+
 # --- r2sync etag sidecar -------------------------------------------------
 
 class _FakeClientError(Exception):

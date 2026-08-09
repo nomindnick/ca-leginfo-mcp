@@ -69,6 +69,7 @@ class BuildReport:
     veto_texts: int = 0
     law_extract_date: str | None = None
     bill_extract_date: str | None = None
+    law_source_modified: str | None = None
     session_year: str | None = None
     db_bytes: int = 0
     seconds: float = 0.0
@@ -88,9 +89,16 @@ def build_current_db(
     analysis_text: bool = True,
     residue_cap: int = 50,
     workers: int = 4,
+    law_source_modified: str | None = None,
 ) -> BuildReport:
+    """law_source_modified: the law zip's publisher timestamp
+    ("YYYY-MM-DD HH:MM:SS" UTC), recorded in meta so the server can
+    distinguish mirror recency from data recency — law_extract_date is
+    max(trans_update), which legitimately goes quiet for weeks
+    mid-session (LEG-8)."""
     t0 = time.time()
-    report = BuildReport(out_path=str(out))
+    report = BuildReport(out_path=str(out),
+                         law_source_modified=law_source_modified)
     tmp = Path(f"{out}.tmp")
     if tmp.exists():
         tmp.unlink()
@@ -474,6 +482,7 @@ def _write_meta(con, report: BuildReport) -> None:
         "law_extract_date": report.law_extract_date or "",
         "bill_extract_date": report.bill_extract_date or "",
         "law_source": report.law_source,
+        "law_source_modified": report.law_source_modified or "",
         "bill_source": report.bill_source,
         "law_tables_from_incremental": json.dumps(
             report.law_tables_from_incremental),

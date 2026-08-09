@@ -29,10 +29,22 @@ Design decisions carried from SPEC §12 and the V2 spike:
   empty diff.
 - Every redline response instructs verbatim reproduction: models are
   unreliable at computing diffs, reliable at copying them.
+
+Post-pilot fixes (2026-08-09 bug report, LEG-1..8): endpoints report
+selection_method and, when a variant pick fell back to print order, a
+top-level `warnings` entry (ordinal picks on both ends of a compare may
+pair unrelated sunset branches); chapter-chapter compares cross-check
+lineage parentheticals so the pair chains by the prints' own record;
+operative/sunset clauses ride endpoints verbatim and a superseded-
+before-operative baseline is flagged never_operative; tool 10 takes
+section_filter and its refusals carry the to-print's sections_index;
+whole-provision changes[] entries are clipped when the full redline is
+served alongside.
 """
 
 from __future__ import annotations
 
+import datetime
 import difflib
 import logging
 import re
@@ -89,11 +101,16 @@ _INTRO_CAP = 200
 _CHAIN_DEPTH = 25
 
 VERBATIM_NOTE = (
-    "Reproduce the redline markdown and the change list verbatim — "
-    "*italics* = added, ~~strikeout~~ = deleted (the official bill-print "
-    "convention). Do not recompute or paraphrase the diff: language "
-    "models are unreliable at computing diffs and reliable at copying "
-    "them.")
+    "When displaying the redline, reproduce it verbatim rather than "
+    "recomputing it — *italics* = added, ~~strikeout~~ = deleted (the "
+    "official bill-print convention); `[moved]` marks a provision "
+    "relocated or renumbered with its text otherwise unchanged. Never "
+    "recompute or paraphrase the diff itself: language models are "
+    "unreliable at computing diffs and reliable at copying them. You "
+    "may summarize the changes in prose alongside the redline, but "
+    "never in place of it. Long provisions in the change list may be "
+    "truncated (\"truncated\": true); the redline is the complete "
+    "text.")
 
 # Measure types that can appear in a version ref ("AB 405"); anything
 # else ("Ch 534") must fall through to the chapter grammar.
@@ -128,6 +145,88 @@ _ENACTING_CLAUSE = re.compile(
 # start at a digit or it would match the dot in "SEC." itself.
 _HEAD_NUM = re.compile(r"\d[\d.]*")
 
+# Operative-window clauses, reproduced verbatim on endpoints (never
+# date-arithmetic'd into a computed window — contingent operativity and
+# double-jointing make that legal-grade work the corpus can't support).
+# Anchored at start-of-text or after sentence punctuation so a match
+# starts at its own sentence (a bare capital anchor caught mid-sentence
+# "Chapter"/"Section" citations and emitted garbled excerpts); statutes
+# spell dates out ("January 1, 2026"), so [^.] safely bounds the
+# sentence.
+_OP_CLAUSE = re.compile(
+    r"(?:\A|(?<=[.:;]))\s*"
+    r"([A-Z(][^.]{0,240}?shall\s+"
+    r"(?:become\s+(?:operative|inoperative)|"
+    r"be\s+(?:operative|inoperative)|"
+    r"remain\s+in\s+effect\s+only\s+until)"
+    r"[^.]{0,240}?(?:\.(?!\d)|\Z))")
+
+# The one operativity computation that IS made (LEG-2): a delayed-
+# operative version superseded on or before its own operative date
+# never took effect. Both dates print in full-month form. The
+# supersession date is the LATER of the note's "Effective" and any
+# act-level "Operative … (pursuant to Sec. N)" date — an act effective
+# Jan 1 but operative a year later leaves the baseline governing in
+# between (round-1 adversarial finding: PEN 290.46 / AB 474).
+_OP_DATE = re.compile(
+    r"shall\s+become\s+operative\s+(?:on\s+)?"
+    r"([A-Z][a-z]+\s+\d{1,2},\s*\d{4})")
+_EFFECTIVE_DATE = re.compile(
+    r"Effective\s+([A-Z][a-z]+\s+\d{1,2},\s*\d{4})")
+# ONLY the act-attributed form ("Operative <date>, pursuant to Sec. 463
+# of Stats. 2021, Ch. 615") may delay supersession. "Operative <date>,
+# by its own provisions" restates the AMENDED section's own delayed
+# operativity (749 real notes; the date equals the current row's own
+# operative clause 722/724 times) — treating it as the act's date
+# suppressed 24 of 25 legitimate never_operative fires (round-2
+# adversarial finding).
+_NOTE_OPERATIVE = re.compile(
+    r"\bOperative\s+([A-Z][a-z]+\s+\d{1,2},\s*\d{4})"
+    r"(?:\s*,\s*or\s+sooner)?\s*,\s*"
+    r"(?:pursuant\s+to|by|as\s+prescribed\s+by)\s+"
+    r"(?:(?:second\s+)?Sec\.|Section|Stats\.)")
+
+# changes[] entries that duplicate whole provisions already present in
+# a served redline are clipped to this many characters (LEG-5); the
+# full text stays only where the change list is the primary payload.
+_CHANGE_CLIP = 200
+
+# How an endpoint's block was chosen among parallel variants, from the
+# provenance of the act-section hint that picked it (report LEG-1:
+# callers must be able to gate on the selection basis).
+_METHOD_OF_SRC = {"note": "history_note", "lineage": "lineage_match",
+                  "ref": "explicit_ref"}
+
+
+def _parse_us_date(text: str) -> datetime.date | None:
+    """'January 1, 2026' -> date, or None. Statutory operative dates
+    are calendar dates with no timezone semantics; flattened lobs can
+    wrap a date across a newline, so whitespace is normalized first."""
+    try:
+        return datetime.datetime.strptime(  # noqa: DTZ007 — see above
+            " ".join(text.split()), "%B %d, %Y").date()
+    except ValueError:
+        return None
+
+
+def _flat_date(m: re.Match | None) -> str | None:
+    """A captured date, whitespace-normalized for display (lobs wrap
+    'January 1,\\n2026')."""
+    return " ".join(m.group(1).split()) if m else None
+
+
+def _operative_clauses(text: str | None) -> list[str]:
+    """Every operative/sunset clause in a version's text, verbatim and
+    whitespace-flattened, capped at three."""
+    out: list[str] = []
+    for m in _OP_CLAUSE.finditer(text or ""):
+        clause = " ".join(m.group(1).split())
+        if clause not in out:
+            out.append(clause)
+            if len(out) == 3:
+                break
+    return out
+
 
 class _NoVersionText(Exception):
     """bill_version_text is absent from this store (a pre-V2 current.db:
@@ -148,9 +247,12 @@ def _corrupt_error(e: _CorruptText) -> dict:
 
 
 _NO_TEXT_ERROR = (
-    "Bill version text is not available in this server's current.db yet "
-    "(the artifact predates version-text storage and refreshes nightly; "
-    "try again after the next nightly build).")
+    "Bill version text is not available in this server's current.db yet: "
+    "the serving artifact predates version-text storage. The data "
+    "refreshes nightly and the server picks up new artifacts within a "
+    "few hours of a build; if this error persists for more than a day, "
+    "the nightly pipeline is failing rather than catching up — worth "
+    "reporting to the server's maintainer.")
 
 
 # ---------------------------------------------------------------------------
@@ -512,12 +614,14 @@ def _note_hints(note: str | None) -> dict[tuple[int, int, int], str]:
 
 
 def _lineage_node(lineage: str | None) -> dict | None:
-    """A block's lineage parenthetical -> its predecessor chapter node."""
+    """A block's lineage parenthetical -> its predecessor chapter node.
+    hint_src records where the act-section hint came from, so the block
+    pick it drives can report its selection_method truthfully."""
     m = _SEC_OF_CH.search(lineage or "")
     if not m:
         return None
     return {"year": int(m.group(3)), "chapter": int(m.group(2)), "ex": 0,
-            "hint": m.group(1)}
+            "hint": m.group(1), "hint_src": "lineage"}
 
 
 def _prior_citing_chapter(dbs: Databases, con_current, rc: str, key: str,
@@ -613,11 +717,19 @@ def _resolve_chapter(dbs: Databases, con_current, year: int, chapter: int,
 
 
 def _chapter_endpoint(dbs: Databases, con, node: dict, rc: str,
-                      section: str, hints: dict,
-                      notes: list[str]) -> tuple[dict | None, dict | None]:
+                      section: str, hints: dict, notes: list[str],
+                      predecessor: tuple[int, int] | None = None,
+                      ) -> tuple[dict | None, dict | None]:
     """Resolve a chapter node to (endpoint, None) or (None, error).
     The endpoint carries the picked block's text; every unpicked block is
-    listed with its lineage (never a silent pick)."""
+    listed with its lineage (never a silent pick).
+
+    Variant pick order (LEG-1): act-section hint (from the history-note
+    chain, the opposing endpoint's lineage, or the ref itself — the
+    node's hint_src says which and selection_method reports it) → a
+    block whose own lineage cites `predecessor` (the opposing chapter)
+    → first printed non-repealed block, which sets _ordinal so the
+    caller can promote the disclosure to a top-level warning."""
     code_name = naming.CODE_ALIASES[rc][0]
     row, label, warn, err = _resolve_chapter(
         dbs, con, node["year"], node["chapter"], node["ex"])
@@ -655,45 +767,90 @@ def _chapter_endpoint(dbs: Databases, con, node: dict, rc: str,
                      f"(\"{summary['measure']}\", session "
                      f"\"{summary['session']}\").",
         }
-    hint = node.get("hint") or hints.get(
-        (node["year"], node["chapter"], node["ex"]))
+    hint = node.get("hint")
+    hint_src = node.get("hint_src", "ref") if hint else None
+    if not hint:
+        hint = hints.get((node["year"], node["chapter"], node["ex"]))
+        hint_src = "note" if hint else None
     picked = None
+    method = None
+    ordinal = False
     if hint:
         for b in blocks:
             m = _HEAD_NUM.search(b.heading)
             if m and m.group(0).rstrip(".") == hint:
                 picked = b
+                method = _METHOD_OF_SRC[hint_src]
+                break
+    if picked is None and predecessor and len(blocks) > 1:
+        # No act-section hint reaches this chapter, but the opposing
+        # endpoint's chapter is known: a block whose own lineage
+        # parenthetical cites it chains to the compared endpoint by the
+        # print's own record — sound where ordinal order is luck.
+        for b in blocks:
+            ln = _lineage_node(b.lineage)
+            if b.action != "repealed" and ln and \
+                    (ln["year"], ln["chapter"]) == predecessor:
+                picked = b
+                method = "lineage_match"
+                others = "; ".join(
+                    f"{x.heading} ({x.lineage or x.action})"
+                    for x in blocks if x is not picked)
+                notes.append(
+                    f"{citation} carries {len(blocks)} parallel blocks "
+                    f"for § {section}; block {picked.heading}'s lineage "
+                    f"parenthetical cites the compared endpoint "
+                    f"(Stats. {predecessor[0]}, Ch. {predecessor[1]}), "
+                    f"so it is the chaining variant. Others: {others}.")
                 break
     if picked is None:
         # No hint: prefer the first block that carries text — in a
         # repeal-and-add print the repealed block prints first with an
         # empty body, and serving it as "the version" would render the
         # whole section as newly added (round-2 finding: 17 sections).
-        picked = next((b for b in blocks if b.action != "repealed"),
-                      blocks[0])
+        # The top-level warning fires only on a genuine choice: a
+        # repeal-and-add's single non-repealed block is forced, not
+        # print-order luck (round-1 adversarial finding).
+        cands = [b for b in blocks if b.action != "repealed"]
+        picked = cands[0] if cands else blocks[0]
+        method = "only_block" if len(blocks) == 1 else "first_printed"
+        ordinal = len(cands) > 1
         if len(blocks) > 1:
             others = "; ".join(
                 f"{b.heading} ({b.lineage or b.action})"
                 for b in blocks if b is not picked)
+            named_src = {"note": "the history-note chain",
+                         "lineage": "the compared endpoint's lineage",
+                         "ref": "the ref"}.get(hint_src, "the ref")
             notes.append(
                 f"{citation} carries {len(blocks)} parallel blocks for "
                 f"§ {section} (sunset/operative-date variants). "
-                + (f"Act section {hint} was named by the history-note "
-                   f"chain but matched no block heading; "
+                + (f"Act section {hint} was named by {named_src} but "
+                   f"matched no block heading; "
                    if hint else
                    "The history-note chain does not reach this chapter, "
                    "so the operative variant could not be established; ")
                 + f"compared the first printed block, {picked.heading} "
                   f"({picked.lineage or picked.action}). Others: {others}.")
-    elif len(blocks) > 1:
+    elif hint_src and len(blocks) > 1:
+        # Hint-driven pick (the predecessor branch above wrote its own
+        # note before breaking).
         others = "; ".join(
             f"{b.heading} ({b.lineage or b.action})"
             for b in blocks if b is not picked)
+        named_by = {
+            "note": "the history-note chain names act section "
+                    f"{hint}, so {picked.heading} is the operative "
+                    "variant",
+            "lineage": "the compared endpoint's lineage parenthetical "
+                       f"names act section {hint}, so {picked.heading} "
+                       "is the chaining variant",
+            "ref": f"the ref names act section {hint}, so "
+                   f"{picked.heading} was compared",
+        }[hint_src]
         notes.append(
             f"{citation} carries {len(blocks)} parallel blocks for "
-            f"§ {section}; the history-note chain names act section "
-            f"{hint}, so {picked.heading} is the operative variant. "
-            f"Others: {others}.")
+            f"§ {section}; {named_by}. Others: {others}.")
     with _bill_store(dbs, con, label) as store:
         date_row = store.execute(
             "SELECT action_date FROM bill_version WHERE bill_version_id=?",
@@ -706,10 +863,15 @@ def _chapter_endpoint(dbs: Databases, con, node: dict, rc: str,
         "block": picked.heading,
         "action": picked.action,
         "source": "chaptered print",
+        "selection_method": method,
         "_date": date_row[0] if date_row else None,
+        "_ordinal": ordinal,
     }
     if picked.lineage:
         endpoint["lineage"] = picked.lineage
+    clauses = _operative_clauses(picked.body)
+    if clauses:
+        endpoint["operative_clauses"] = clauses
     if picked.action == "repealed":
         notes.append(f"{citation}'s block {picked.heading} repealed "
                      f"§ {section}; its text is empty.")
@@ -767,13 +929,19 @@ def _current_endpoint(con, rc: str, key: str,
             f"the other {'is' if len(rows) == 2 else 'are'}: {tails}. "
             "Pass a chapter citation to compare a specific branch.")
     _snum, history, text, _active = rows[0]
-    return {
+    endpoint = {
         "citation": "current law",
         "history_note": history,
         "source": "law section text",
+        "selection_method": ("first_active" if len(rows) > 1
+                             else "only_version"),
         "_text": (text or "").strip(),
         "_history": history,
-    }, None
+    }
+    clauses = _operative_clauses(text)
+    if clauses:
+        endpoint["operative_clauses"] = clauses
+    return endpoint, None
 
 
 def _measure_endpoint(dbs: Databases, con, ref: str, rc: str, section: str,
@@ -811,14 +979,24 @@ def _measure_endpoint(dbs: Databases, con, ref: str, rc: str, section: str,
                      f"({_version_label(picked)}) contains no enacting "
                      f"section operating on {code_name} § {section}.",
         }
-    b = blocks[0]
+    # Same pick rule as _chapter_endpoint's fallback: never serve a
+    # repeal-and-add print's empty repealed block as "the version"
+    # (round-2 adversarial finding — the mirror path had been fixed,
+    # this one rendered whole sections as pure strikeout), and a forced
+    # single-candidate pick is not print-order luck, so no warning.
+    cands = [x for x in blocks if x.action != "repealed"]
+    b = cands[0] if cands else blocks[0]
     if len(blocks) > 1:
         others = "; ".join(f"{x.heading} ({x.lineage or x.action})"
-                           for x in blocks[1:])
+                           for x in blocks if x is not b)
         notes.append(
             f"{summary['measure']}'s print carries {len(blocks)} parallel "
-            f"blocks for § {section}; compared the first, {b.heading} "
+            f"blocks for § {section}; compared {b.heading} "
             f"({b.lineage or b.action}). Others: {others}.")
+    if b.action == "repealed":
+        notes.append(
+            f"{summary['measure']}'s block {b.heading} repeals "
+            f"§ {section}; its text is empty.")
     status = ("pending print" if summary["pending"] else
               f"print ({summary['status'] or 'archived'})")
     endpoint = {
@@ -829,9 +1007,15 @@ def _measure_endpoint(dbs: Databases, con, ref: str, rc: str, section: str,
         "block": b.heading,
         "action": b.action,
         "source": status,
+        "selection_method": ("first_printed" if len(blocks) > 1
+                             else "only_block"),
+        "_ordinal": len(cands) > 1,
     }
     if b.lineage:
         endpoint["lineage"] = b.lineage
+    clauses = _operative_clauses(b.body)
+    if clauses:
+        endpoint["operative_clauses"] = clauses
     if summary["pending"]:
         notes.append(
             f"{summary['measure']} is pending "
@@ -844,11 +1028,24 @@ def _strip(endpoint: dict) -> dict:
     return {k: v for k, v in endpoint.items() if not k.startswith("_")}
 
 
-def _changes_out(r: Redline) -> list[dict]:
+def _changes_out(r: Redline, *, clip: bool = False) -> list[dict]:
+    """Serialize the change list. With ``clip``, whole-provision entries
+    are truncated to _CHANGE_CLIP chars — used whenever the same part
+    also serves the full redline, where they are verbatim duplicates of
+    redline lines (LEG-5: ~2x tokens for ~1.2x information). Edits stay
+    full: they are small and carry the context anchors. Where the change
+    list is the primary payload (redline over the serving cap), pass
+    clip=False."""
     out = []
     for c in r.changes:
         d = {k: v for k, v in asdict(c).items() if v}
         d["kind"] = c.kind
+        if clip and c.kind != "edit":
+            for f in ("deleted", "added"):
+                v = d.get(f)
+                if v and len(v) > _CHANGE_CLIP:
+                    d[f] = v[:_CHANGE_CLIP - 1] + "…"
+                    d["truncated"] = True
         out.append(d)
     return out
 
@@ -921,7 +1118,8 @@ def compare_section_versions(dbs: Databases, code: str, section: str,
                     return {"year": ev.year, "chapter": ev.chapter,
                             "ex": ev.ex_session,
                             "hint": hints.get((ev.year, ev.chapter,
-                                               ev.ex_session))}, None
+                                               ev.ex_session)),
+                            "hint_src": "note"}, None
             # No parenthetical: the operative chapter's own block names
             # its predecessor in its lineage parenthetical.
             ev = op_event()
@@ -954,7 +1152,8 @@ def compare_section_versions(dbs: Databases, code: str, section: str,
             node = {"year": ev.year, "chapter": ev.chapter,
                     "ex": ev.ex_session,
                     "hint": hints.get((ev.year, ev.chapter,
-                                       ev.ex_session))}
+                                       ev.ex_session)),
+                    "hint_src": "note"}
             ep, err = _chapter_endpoint(dbs, con, node, rc, key, hints,
                                         notes)
             if err:
@@ -1030,7 +1229,8 @@ def compare_section_versions(dbs: Databases, code: str, section: str,
                          "explicitly.",
             }
 
-        def resolve(spec) -> tuple[dict | None, dict | None]:
+        def resolve(spec, predecessor=None) -> tuple[dict | None,
+                                                     dict | None]:
             if spec["kind"] == "current":
                 return (current_ep, cur_err)
             if spec["kind"] == "measure":
@@ -1052,13 +1252,32 @@ def compare_section_versions(dbs: Databases, code: str, section: str,
                                 {"year": ev.year, "chapter": ev.chapter,
                                  "ex": ev.ex_session,
                                  "hint": hints.get((ev.year, ev.chapter,
-                                                    ev.ex_session))},
+                                                    ev.ex_session)),
+                                 "hint_src": "note"},
                                 hints, {chkey})
-            return _chapter_endpoint(dbs, con, spec, rc, key, hints, notes)
+            return _chapter_endpoint(dbs, con, spec, rc, key, hints,
+                                     notes, predecessor=predecessor)
 
-        to_ep, err = resolve(to_spec)
+        # When both refs are chapters, each side's pick can use the
+        # other: the to-block whose lineage cites the from chapter is
+        # the chaining variant (predecessor pick), and the act section
+        # that lineage names then picks the from block (the seed below)
+        # — a coherent pairing by the prints' own record, where two
+        # independent ordinal picks were luck (LEG-1).
+        to_pred = ((from_spec["year"], from_spec["chapter"])
+                   if from_spec["kind"] == "chapter" else None)
+        to_ep, err = resolve(to_spec, predecessor=to_pred)
         if err:
             return envelope(con, err, notes)
+        if (from_spec["kind"] == "chapter" and not from_spec.get("hint")
+                and (from_spec["year"], from_spec["chapter"],
+                     from_spec["ex"]) not in hints):
+            lm = _lineage_node((to_ep or {}).get("lineage"))
+            if lm and lm.get("hint") and \
+                    (lm["year"], lm["chapter"]) == (from_spec["year"],
+                                                    from_spec["chapter"]):
+                from_spec = {**from_spec, "hint": lm["hint"],
+                             "hint_src": "lineage"}
         if from_spec["kind"] == "prior" and to_spec["kind"] == "chapter":
             # "What did this chapter change?" — the omitted from_ref is
             # the version THAT chapter amended, not the prior of current
@@ -1089,6 +1308,61 @@ def compare_section_versions(dbs: Databases, code: str, section: str,
                     "redline reads back-to-front as requested (earlier "
                     "text appears as the additions).")
 
+        warnings: list[str] = []
+        ordinal = [ep["citation"] for ep in (from_ep, to_ep)
+                   if ep.get("_ordinal")]
+        if ordinal:
+            # The notes already list every unpicked variant; the warning
+            # exists because a third bullet in notes[] is too easy to
+            # skim past when the pairing itself may be unsound (LEG-1).
+            warnings.append(
+                "Variant selection fell back to print order for "
+                + " and ".join(ordinal) +
+                ": with parallel sunset/operative-date blocks "
+                "unresolved, the redline may pair unrelated statutory "
+                "branches. The unchosen variants are listed in notes; "
+                "pass an act-section citation (e.g. \"Stats. 2021, "
+                "Ch. 165, Sec. 3\") to pick a variant explicitly.")
+
+        # A delayed-operative version superseded on or before its own
+        # operative date never took effect: textually correct, legally
+        # misleading as a "former law" baseline (LEG-2). Supersession is
+        # when the amending act OPERATES, not merely when it is
+        # effective: a note like "Effective January 1, 2022. Operative
+        # January 1, 2023, pursuant to Sec. 463" leaves the baseline
+        # governing throughout 2022 (round-1 finding: PEN 290.46).
+        if to_spec["kind"] == "current" and current_ep and parsed_note:
+            pv = next((e for e in parsed_note.events
+                       if e.kind == "chapter"
+                       and e.role == "prior_version"), None)
+            if pv and from_ep.get("citation") == _chapter_cite(
+                    "CHP", str(pv.year), str(pv.chapter),
+                    str(pv.ex_session)):
+                note_text = current_ep["_history"] or ""
+                eff = _EFFECTIVE_DATE.search(note_text)
+                op = _OP_DATE.search(from_ep.get("_text") or "")
+                d_eff = _parse_us_date(eff.group(1)) if eff else None
+                d_op = _parse_us_date(op.group(1)) if op else None
+                d_sup = d_eff
+                act_ops = [d for m in _NOTE_OPERATIVE.finditer(note_text)
+                           if (d := _parse_us_date(m.group(1)))]
+                if d_sup and act_ops:
+                    d_sup = max(d_sup, *act_ops)
+                if d_sup and d_op and d_sup <= d_op:
+                    sup_str = (
+                        f"{d_sup.strftime('%B')} {d_sup.day}, {d_sup.year}"
+                        if d_sup != d_eff else _flat_date(eff))
+                    from_ep["never_operative"] = True
+                    warnings.append(
+                        f"The struck-out baseline ({from_ep['citation']}) "
+                        f"was superseded by an amendment operative "
+                        f"{sup_str}, on or before its own operative "
+                        f"date ({_flat_date(op)}): that text never "
+                        "became operative law. The redline shows what "
+                        "the amending act changed on paper, not a "
+                        "transition between rules anyone operated "
+                        "under.")
+
         r = redline(from_ep["_text"], to_ep["_text"])
         payload = {
             "code": rc,
@@ -1098,6 +1372,8 @@ def compare_section_versions(dbs: Databases, code: str, section: str,
             "to": _strip(to_ep),
             "identical": r.identical,
         }
+        if warnings:
+            payload["warnings"] = warnings
         if r.identical:
             payload["statement"] = (
                 f"No textual change: {naming.CODE_ALIASES[rc][0]} § {key} "
@@ -1106,7 +1382,7 @@ def compare_section_versions(dbs: Databases, code: str, section: str,
         else:
             notes.insert(0, VERBATIM_NOTE)
             payload["redline_markdown"] = r.markdown
-            payload["changes"] = _changes_out(r)
+            payload["changes"] = _changes_out(r, clip=True)
         return envelope(con, payload, notes)
 
 
@@ -1146,35 +1422,81 @@ def _min_redline_chars(old: str, new: str) -> int:
     return int((len(old) + len(new)) * (1 - sm.quick_ratio()))
 
 
-def _refused_body(reason: str, guidance_measure: str) -> dict:
+def _refused_body(reason: str) -> dict:
+    """The body part when its redline can't be served. The caller
+    attaches the to-print's sections_index: the escape hatch is
+    re-querying with section_filter for a per-section redline, never
+    the pre-feature manual workflow (LEG-4)."""
     return {
         "identical": False,
         "unavailable": True,
         "statement": (
             f"{reason} The title_and_digest part above is served in "
             "full — Legislative Counsel's digest is its own summary of "
-            "what changed. For statutory detail, run get_bill_text on "
-            f"each print of {guidance_measure} (its sections_index names "
-            "every target section) and compare_section_versions on the "
-            "code sections that matter."),
+            "what changed. For statutory detail, re-query with "
+            'section_filter (code + section, e.g. "GOV 54953") for '
+            "that section's blocks redlined on their own; "
+            "sections_index names every enacting section of the "
+            "to-print."),
     }
 
 
-def _part(old: str, new: str) -> dict:
-    r = redline(old, new)
+def _part_of(r: Redline) -> dict:
     out = {"identical": r.identical}
     if r.identical:
         out["statement"] = "No textual change in this part."
     else:
         out["redline_markdown"] = r.markdown
-        out["changes"] = _changes_out(r)
+        out["changes"] = _changes_out(r, clip=True)
     return out
+
+
+def _part(old: str, new: str) -> dict:
+    return _part_of(redline(old, new))
+
+
+def _block_meta(b: billtext.SectionBlock) -> dict:
+    out = {"heading": b.heading, "action": b.action}
+    if b.lineage:
+        out["lineage"] = b.lineage
+    return out
+
+
+def _pair_blocks(olds: list, news: list) -> list[tuple]:
+    """Pair one section's enacting blocks across two prints of a bill:
+    identical lineage parenthetical first (variants amend distinct
+    predecessors, and that citation is stable across prints), then
+    identical heading, then remaining blocks in print order (enacting-
+    section numbers shift as prints add sections). Unpaired blocks
+    surface as (block, None) / (None, block)."""
+    used: set[int] = set()
+    matched: dict[int, int] = {}
+    for keyf in (lambda b: b.lineage, lambda b: b.heading):
+        for j, nb in enumerate(news):
+            if j in matched or not keyf(nb):
+                continue
+            for i, ob in enumerate(olds):
+                if i not in used and keyf(ob) == keyf(nb):
+                    matched[j] = i
+                    used.add(i)
+                    break
+    rest_new = [j for j in range(len(news)) if j not in matched]
+    rest_old = [i for i in range(len(olds)) if i not in used]
+    for j, i in zip(rest_new, rest_old):
+        matched[j] = i
+        used.add(i)
+    pairs = [(olds[matched[j]] if j in matched else None, news[j])
+             for j in range(len(news))]
+    pairs.extend((olds[i], None) for i in range(len(olds))
+                 if i not in used)
+    return pairs
 
 
 def compare_bill_versions(dbs: Databases, measure: str,
                           session: str | None = None,
                           from_version: str | int | None = None,
-                          to_version: str | int | None = None) -> dict:
+                          to_version: str | int | None = None,
+                          section_filter: str | None = None) -> dict:
     with dbs.current() as con:
         db_label, rows, sy, err = _find_bills(dbs, con, measure, session)
         if err:
@@ -1266,6 +1588,83 @@ def compare_bill_versions(dbs: Databases, measure: str,
                 "redline reads back-to-front as requested (Legislative "
                 "Counsel version numbers count down from 99).")
 
+        base = {
+            "measure": summary["measure"],
+            "session": summary["session"],
+            "from": {k: from_v[k] for k in
+                     ("version_id", "version_num", "action", "date")},
+            "to": {k: to_v[k] for k in
+                   ("version_id", "version_num", "action", "date")},
+        }
+
+        if section_filter:
+            rc, key, err = _parse_section_filter(section_filter)
+            if err:
+                return envelope(con, err, notes)
+            code_name = naming.CODE_ALIASES[rc][0]
+            old_blocks = billtext.section_blocks(old, code_name, key)
+            new_blocks = billtext.section_blocks(new, code_name, key)
+            base["section_filter"] = f"{rc} {key}"
+            if not old_blocks and not new_blocks:
+                notes.append(
+                    f"No enacting section of either print operates on "
+                    f"{code_name} § {key}; the to-print's index follows.")
+                if era:
+                    notes.extend(era)
+                return envelope(con, {
+                    **base, "blocks": [],
+                    "sections_index": _sec_index(new, to_v["version_id"]),
+                }, notes)
+            out_blocks = []
+            for ob, nb in _pair_blocks(old_blocks, new_blocks):
+                entry: dict = {}
+                if ob:
+                    entry["from_block"] = _block_meta(ob)
+                if nb:
+                    entry["to_block"] = _block_meta(nb)
+                part = _part(ob.body if ob else "", nb.body if nb else "")
+                if ob is None or nb is None:
+                    # Presence is itself a change: a one-sided REPEAL
+                    # block has an empty body by construction, and a
+                    # ""→"" diff must never roll up as "no textual
+                    # change" when the amendment newly repeals the
+                    # section (round-1 adversarial finding, AB 143 /
+                    # WIC 4784).
+                    part["identical"] = False
+                    which = "to" if ob is None else "from"
+                    b = nb or ob
+                    part["statement"] = (
+                        f"This block appears only in the {which}-print"
+                        + (f"; it repeals {code_name} § {key} and "
+                           "re-enacts no text, so there is nothing to "
+                           "redline."
+                           if b.action == "repealed" else
+                           f"; its text renders as all "
+                           f"{'additions' if ob is None else 'deletions'}."))
+                elif (ob.action == "repealed") != (nb.action == "repealed"):
+                    part["identical"] = False
+                out_blocks.append({**entry, **part})
+            if len(old_blocks) != len(new_blocks):
+                notes.append(
+                    f"The from-print carries {len(old_blocks)} "
+                    f"block(s) for § {key} and the to-print "
+                    f"{len(new_blocks)} — parallel sunset/operative-"
+                    "date variants come and go between prints; pairing "
+                    "is by lineage parenthetical, then heading, then "
+                    "print order.")
+            identical = all(b["identical"] for b in out_blocks)
+            if not identical:
+                notes.insert(0, VERBATIM_NOTE)
+            payload = {**base, "identical": identical,
+                       "blocks": out_blocks}
+            if identical:
+                payload["statement"] = (
+                    f"No textual change to {code_name} § {key}'s blocks "
+                    f"between these prints of {summary['measure']}.")
+            if era:
+                notes.extend(era)
+            return envelope(con, payload, notes)
+
         old_head, old_body = _split_at_enacting_clause(old)
         new_head, new_body = _split_at_enacting_clause(new)
         if not old_head and not new_head:
@@ -1279,45 +1678,50 @@ def compare_bill_versions(dbs: Databases, measure: str,
         else:
             head_part = _part(old_head, new_head)
 
+        refused = False
         if old_body == new_body:
             body_part = _part(old_body, new_body)
         elif (bound := _min_redline_chars(
                 old_body, new_body)) > _MAX_REDLINE_CHARS:
+            refused = True
             body_part = _refused_body(
                 f"At least ~{bound:,} characters of these prints' bodies "
                 f"differ — over the {_MAX_REDLINE_CHARS:,}-character "
                 "redline serving limit (the prints share too little "
-                "text).", summary["measure"])
+                "text).")
         elif (work := _pair_work(old_body, new_body)) > _MAX_PAIR_WORK:
             # A wholesale rewrite of a large print (gut-and-amend, budget
             # omnibus): the pairing pass alone would run far past
             # interactive speed, and the redline would be print-sized.
+            refused = True
             body_part = _refused_body(
                 f"These prints' bodies are too extensively rewritten to "
                 f"redline interactively (estimated pairing work "
-                f"{work:,}, limit {_MAX_PAIR_WORK:,}).",
-                summary["measure"])
+                f"{work:,}, limit {_MAX_PAIR_WORK:,}).")
         else:
-            body_part = _part(old_body, new_body)
+            r_body = redline(old_body, new_body)
+            body_part = _part_of(r_body)
             md = body_part.get("redline_markdown", "")
             if len(md) > _MAX_REDLINE_CHARS:
                 # The markdown reproduces the whole print with marks, so
                 # a giant bill with modest edits busts the cap even
                 # though its CHANGES are small — and the change list is
-                # precisely the useful part then. Serve it when it fits.
-                changes = body_part.get("changes", [])
+                # precisely the useful part then. Serve it when it fits
+                # — UNCLIPPED: with the redline refused, the change list
+                # is the primary payload, not a duplicate (LEG-5).
+                changes = _changes_out(r_body)
                 counts: dict[str, int] = {}
                 for c in changes:
                     counts[c["kind"]] = counts.get(c["kind"], 0) + 1
                 changed_chars = sum(
                     len(c.get("deleted") or "") + len(c.get("added") or "")
                     for c in changes)
+                refused = True
                 body_part = {
                     **_refused_body(
                         f"The body redline runs {len(md):,} characters — "
                         f"over the {_MAX_REDLINE_CHARS:,}-character "
-                        "serving limit.",
-                        summary["measure"]),
+                        "serving limit."),
                     "change_counts": counts,
                 }
                 if changed_chars <= 30_000:
@@ -1325,14 +1729,15 @@ def compare_bill_versions(dbs: Databases, measure: str,
                     body_part["statement"] += (
                         " The structured change list itself is small and "
                         "is included in full under 'changes'.")
+        if refused:
+            # The escape hatch _refused_body points at (LEG-4): the
+            # to-print's enacting-section index, so the caller can see
+            # what section_filter can reach.
+            body_part["sections_index"] = _sec_index(
+                new, to_v["version_id"])
         identical = head_part["identical"] and body_part["identical"]
         payload = {
-            "measure": summary["measure"],
-            "session": summary["session"],
-            "from": {k: from_v[k] for k in
-                     ("version_id", "version_num", "action", "date")},
-            "to": {k: to_v[k] for k in
-                   ("version_id", "version_num", "action", "date")},
+            **base,
             "identical": identical,
             # Digest edits first: Legislative Counsel's own summary of
             # what changed is signal, not noise (SPEC §12).

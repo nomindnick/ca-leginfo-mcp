@@ -174,6 +174,106 @@ def _inject_chain(current_db: Path, archive_db: Path) -> None:
             "The people of the State of California do enact as follows:"
             "SECTION 1.Section 99998.5 is added to the Government Code, "
             "to read:99998.5. Fresh text. (a) Alpha.")
+    # LEG-1 bed. § 99995: two chapters, each with two parallel variant
+    # blocks whose LINEAGE parentheticals chain A→A / B→B; the current-
+    # law note names a chapter absent from both stores, so the hint walk
+    # dies (the bug report's broken-chain shape) and the pick must ride
+    # cross-endpoint lineage matching, not print order.
+    ch10 = ("An act to amend Section 99995 of the Government Code. "
+            "The people of the State of California do enact as follows:"
+            "SECTION 1.Section 99995 of the Government Code, as amended "
+            "by Section 5 of Chapter 1 of the Statutes of 2015, is "
+            "amended to read:99995. Branch A v2015. (a) Alpha."
+            "SEC. 2.Section 99995 of the Government Code, as added by "
+            "Section 6 of Chapter 1 of the Statutes of 2015, is amended "
+            "to read:99995. Branch B v2015. (a) Beta.")
+    ch11 = ("An act to amend Section 99995 of the Government Code. "
+            "The people of the State of California do enact as follows:"
+            "SECTION 1.Section 99995 of the Government Code, as amended "
+            "by Section 1 of Chapter 10 of the Statutes of 2019, is "
+            "amended to read:99995. Branch A v2021. (a) Alpha."
+            "SEC. 2.Section 99995 of the Government Code, as amended by "
+            "Section 2 of Chapter 10 of the Statutes of 2019, is "
+            "amended to read:99995. Branch B v2021. (a) Beta.")
+    # § 99994: same two-chapter shape but the blocks carry NO lineage —
+    # nothing can chain, so both ends fall back to print order and the
+    # response must promote that to a top-level warning.
+    ch12 = ("An act to amend Section 99994 of the Government Code. "
+            "The people of the State of California do enact as follows:"
+            "SECTION 1.Section 99994 of the Government Code is amended "
+            "to read:99994. First branch 2019. (a) Alpha."
+            "SEC. 2.Section 99994 of the Government Code is amended to "
+            "read:99994. Second branch 2019. (a) Beta.")
+    ch13 = ("An act to amend Section 99994 of the Government Code. "
+            "The people of the State of California do enact as follows:"
+            "SECTION 1.Section 99994 of the Government Code is amended "
+            "to read:99994. First branch 2021. (a) Alpha."
+            "SEC. 2.Section 99994 of the Government Code is amended to "
+            "read:99994. Second branch 2021. (a) Beta.")
+    # LEG-2 bed. § 99996: the current-law note's prior_version chapter
+    # printed a delayed-operative variant (SEC. 2) that the operative
+    # chapter amended before its date arrived — a paper baseline that
+    # never took effect.
+    ch14 = ("An act to amend Section 99996 of the Government Code. "
+            "The people of the State of California do enact as follows:"
+            "SECTION 1.Section 99996 of the Government Code is amended "
+            "to read:99996. Interim text. (a) Alpha."
+            "SEC. 2.Section 99996 of the Government Code is amended to "
+            "read:99996. Paper text. (a) Alpha. (b) This section shall "
+            "become operative January 1, 2024.")
+    # § 99993: the PEN 290.46 shape — the amending act is EFFECTIVE on
+    # the baseline's operative date but OPERATIVE a year later, so the
+    # baseline governed in between and never_operative must NOT fire.
+    ch15 = ("An act to amend Section 99993 of the Government Code. "
+            "The people of the State of California do enact as follows:"
+            "SECTION 1.Section 99993.5 of the Government Code is "
+            "amended to read:99993.5. Unrelated text."
+            "SEC. 2.Section 99993 of the Government Code is amended to "
+            "read:99993. Delayed text. (a) Alpha. (b) This section "
+            "shall become operative January 1, 2023.")
+    # § 99990: the "by its own provisions" shape — the note's Operative
+    # date is the AMENDED text's own delayed operativity, so it must
+    # NOT delay supersession and never_operative must still fire.
+    ch16 = ("An act to amend Section 99990 of the Government Code. "
+            "The people of the State of California do enact as follows:"
+            "SECTION 1.Section 99990 of the Government Code is amended "
+            "to read:99990. Own-provisions baseline. (a) Alpha. "
+            "(b) This section shall become operative January 1, 2023.")
+    # AB 97 (LEG-4 repeal bed): the introduced print repeals § 99991;
+    # the chaptered print repeals § 99991 AND § 99992 — a repeal block
+    # added between prints must never roll up "identical".
+    ab97_int = ("An act to repeal Section 99991 of the Government Code. "
+                "The people of the State of California do enact as "
+                "follows:"
+                "SECTION 1.Section 99991 of the Government Code is "
+                "repealed.")
+    ab97_chp = ("An act to repeal Sections 99991 and 99992 of the "
+                "Government Code. The people of the State of California "
+                "do enact as follows:"
+                "SECTION 1.Section 99991 of the Government Code is "
+                "repealed."
+                "SEC. 2.Section 99992 of the Government Code is "
+                "repealed.")
+    arc.execute(
+        """INSERT INTO bill(bill_id, session_year, session_num,
+               measure_type, measure_num, chapter_year, chapter_type,
+               chapter_num, chapter_session_num, current_status,
+               latest_bill_version_id)
+           VALUES ('202120220AB97', '20212022', '0', 'AB', '97', '2022',
+                   'CHP', '97', '0', 'Chaptered', '20210AB9795CHP')""")
+    for vid, vn, act, date, flat in [
+            ("20210AB9799INT", "99", "Introduced",
+             "2021-02-01 00:00:00", ab97_int),
+            ("20210AB9795CHP", "95", "Chaptered",
+             "2022-09-01 00:00:00", ab97_chp)]:
+        arc.execute(
+            """INSERT INTO bill_version(bill_version_id, bill_id,
+                   version_num, action, action_date)
+               VALUES (?, '202120220AB97', ?, ?, ?)""",
+            (vid, vn, act, date))
+        arc.execute(
+            "INSERT INTO bill_version_text VALUES (?, NULL, ?)",
+            (vid, zlib.compress(flat.encode())))
     for bid, num, sess, cy, cn, vid, date, flat, sec in [
             ("201720180AB55", "55", "20172018", "2018", "55",
              "20170AB5595CHP", "2018-08-01 00:00:00", ch55, "99999"),
@@ -186,7 +286,21 @@ def _inject_chain(current_db: Path, archive_db: Path) -> None:
             ("202120220AB60", "60", "20212022", "2022", "60",
              "20210AB6095CHP", "2022-08-10 00:00:00", ch60, "99997"),
             ("201520160AB40", "40", "20152016", "2016", "40",
-             "20150AB4095CHP", "2016-07-01 00:00:00", ch40, "99998.5")]:
+             "20150AB4095CHP", "2016-07-01 00:00:00", ch40, "99998.5"),
+            ("201920200AB91", "91", "20192020", "2019", "10",
+             "20190AB9195CHP", "2019-07-01 00:00:00", ch10, "99995"),
+            ("202120220AB92", "92", "20212022", "2021", "11",
+             "20210AB9295CHP", "2021-07-01 00:00:00", ch11, "99995"),
+            ("201920200AB93", "93", "20192020", "2019", "12",
+             "20190AB9395CHP", "2019-07-01 00:00:00", ch12, "99994"),
+            ("202120220AB94", "94", "20212022", "2021", "13",
+             "20210AB9495CHP", "2021-07-01 00:00:00", ch13, "99994"),
+            ("201920200AB95", "95", "20192020", "2020", "14",
+             "20190AB9595CHP", "2020-09-01 00:00:00", ch14, "99996"),
+            ("201920200AB96", "96", "20192020", "2020", "15",
+             "20190AB9695CHP", "2020-09-01 00:00:00", ch15, "99993"),
+            ("201920200AB99", "99", "20192020", "2020", "16",
+             "20190AB9995CHP", "2020-09-01 00:00:00", ch16, "99990")]:
         arc.execute(
             """INSERT INTO bill(bill_id, session_year, session_num,
                    measure_type, measure_num, chapter_year, chapter_type,
@@ -282,6 +396,86 @@ def _inject_chain(current_db: Path, archive_db: Path) -> None:
                    'Repealed and added by Stats. 2022, Ch. 60, Sec. 2.   '
                    || '(AB 60)   Effective January 1, 2023.',
                    'Newest era text. (a) Alpha.', 'Y')""")
+    # GOV 99995 / 99994 (LEG-1 bed): notes name Stats. 2024, Ch. 900 /
+    # Ch. 901 — chapters in neither store, so the hint walk dies.
+    cur.execute(
+        """INSERT INTO law_section(law_code, section_num, section_num_norm,
+               history, content_text, active_flg)
+           VALUES ('GOV', '99995.', '99995',
+                   'Amended by Stats. 2024, Ch. 900, Sec. 1.   (AB 998)',
+                   'Branch A v2024. (a) Alpha.', 'Y')""")
+    cur.execute(
+        """INSERT INTO law_section(law_code, section_num, section_num_norm,
+               history, content_text, active_flg)
+           VALUES ('GOV', '99994.', '99994',
+                   'Amended by Stats. 2024, Ch. 901, Sec. 1.   (AB 997)',
+                   'First branch 2024. (a) Alpha.', 'Y')""")
+    # GOV 99996 (LEG-2 bed): the operative chapter's effective date is
+    # on/before the prior version's own operative date — the prior
+    # never took effect.
+    cur.execute(
+        """INSERT INTO law_section(law_code, section_num, section_num_norm,
+               history, content_text, active_flg)
+           VALUES ('GOV', '99996.', '99996',
+                   'Amended (as amended by Stats. 2020, Ch. 14, Sec. 2) '
+                   || 'by Stats. 2022, Ch. 60, Sec. 1.   (AB 60)   '
+                   || 'Effective January 1, 2023.',
+                   'Current text. (a) Alpha.', 'Y')""")
+    # GOV 99993 (PEN 290.46 shape): effective ON the baseline's
+    # operative date but act-operative a year later — the baseline
+    # governed throughout 2023.
+    cur.execute(
+        """INSERT INTO law_section(law_code, section_num, section_num_norm,
+               history, content_text, active_flg)
+           VALUES ('GOV', '99993.', '99993',
+                   'Amended (as amended by Stats. 2020, Ch. 15, Sec. 2) '
+                   || 'by Stats. 2022, Ch. 61, Sec. 1.   (AB 61)   '
+                   || 'Effective January 1, 2023. Operative January 1, '
+                   || '2024, pursuant to Sec. 99 of Stats. 2022, Ch. 61.',
+                   'Current text 99993. (a) Alpha.', 'Y')""")
+    # GOV 99990 ("by its own provisions" shape): the Operative date
+    # belongs to the amended text, not the act — supersession stays the
+    # effective date and the baseline never took effect.
+    cur.execute(
+        """INSERT INTO law_section(law_code, section_num, section_num_norm,
+               history, content_text, active_flg)
+           VALUES ('GOV', '99990.', '99990',
+                   'Amended (as amended by Stats. 2020, Ch. 16, Sec. 1) '
+                   || 'by Stats. 2022, Ch. 63, Sec. 1.   (AB 63)   '
+                   || 'Effective January 1, 2023. Operative July 1, '
+                   || '2023, by its own provisions.',
+                   'Current text 99990. (a) Alpha. (b) This section '
+                   || 'shall become operative on July 1, 2023.', 'Y')""")
+    # GOV 99989 + AB 98 (round-2 measure bed): a current-session
+    # measure whose latest print REPEALS AND ADDS § 99989 — the
+    # measure endpoint must serve the added block, never the empty
+    # repealed one (measure refs resolve in the current session).
+    cur.execute(
+        """INSERT INTO law_section(law_code, section_num, section_num_norm,
+               history, content_text, active_flg)
+           VALUES ('GOV', '99989.', '99989',
+                   'Added by Stats. 2015, Ch. 1, Sec. 1.   (AB 1)',
+                   'Current text 99989. (a) Alpha.', 'Y')""")
+    ab98 = ("An act to repeal and add Section 99989 of the Government "
+            "Code. The people of the State of California do enact as "
+            "follows:"
+            "SECTION 1.Section 99989 of the Government Code is repealed."
+            "SEC. 2.Section 99989 is added to the Government Code, to "
+            "read:99989. Proposed replacement text. (a) Alpha.")
+    cur.execute(
+        """INSERT INTO bill(bill_id, session_year, session_num,
+               measure_type, measure_num, current_status,
+               latest_bill_version_id)
+           VALUES ('202520260AB98', '20252026', '0', 'AB', '98',
+                   'In Committee', '20250AB9895AMD')""")
+    cur.execute(
+        """INSERT INTO bill_version(bill_version_id, bill_id,
+               version_num, action, action_date)
+           VALUES ('20250AB9895AMD', '202520260AB98', '95',
+                   'Amended Assembly', '2026-05-01 00:00:00')""")
+    cur.execute(
+        "INSERT INTO bill_version_text VALUES (?, NULL, ?)",
+        ("20250AB9895AMD", zlib.compress(ab98.encode())))
     # PEN 337p: an "Added by renumbering" note — must NOT claim
     # no-prior-version (renumbered sections have priors under their old
     # numbers).
@@ -694,6 +888,159 @@ def test_added_section_has_no_prior_version(dbs):
     assert "was added by Stats. 2025, Ch. 623 (AB 831)" in r["statement"]
 
 
+# ---- LEG-1: selection_method, lineage matching, warning promotion ----
+
+def test_selection_method_reported_on_endpoints(dbs):
+    """Every endpoint says how its variant was chosen: the zero-arg
+    § 54953 compare picks the from block via the note's act-section
+    hint and the current row among two simultaneous versions."""
+    r = texttools.compare_section_versions(dbs, "Gov. Code", "54953")
+    assert r["from"]["selection_method"] == "history_note"
+    assert r["to"]["selection_method"] == "first_active"
+    assert "warnings" not in r  # a hinted pick is sound, not warned
+
+
+def test_ordinal_fallback_promotes_top_level_warning(dbs):
+    """Stats. 2023, Ch. 131 is off the history-note chain: the first-
+    printed pick stays (loud in notes, as before) but now also surfaces
+    as a top-level warning naming the citation (LEG-1: third bullet of
+    a notes array is too easy to skim past)."""
+    r = texttools.compare_section_versions(
+        dbs, "GOV", "54953", from_ref="Stats. 2023, Ch. 131",
+        to_ref="current")
+    assert r["from"]["selection_method"] == "first_printed"
+    (w,) = r["warnings"]
+    assert "fell back to print order" in w
+    assert "Stats. 2023, Ch. 131" in w
+    assert "act-section citation" in w
+
+
+def test_chapter_pair_chains_via_lineage_when_walk_dies(dbs):
+    """§ 99995's note names a chapter in neither store, so the hint
+    walk fails — the bug report's LEG-1 shape. The to-block must be the
+    one whose lineage cites the from chapter, and the from-block the
+    act section that lineage names: a coherent pair by the prints' own
+    record, with no warning."""
+    r = texttools.compare_section_versions(
+        dbs, "GOV", "99995", from_ref="Stats. 2019, Ch. 10",
+        to_ref="Stats. 2021, Ch. 11")
+    assert r["to"]["block"] == "SECTION 1."
+    assert r["to"]["selection_method"] == "lineage_match"
+    assert r["to"]["lineage"] == \
+        "as amended by Section 1 of Chapter 10 of the Statutes of 2019"
+    assert r["from"]["block"] == "SECTION 1."
+    assert r["from"]["selection_method"] == "lineage_match"
+    assert "warnings" not in r
+    deleted = " ".join(c.get("deleted") or "" for c in r["changes"])
+    added = " ".join(c.get("added") or "" for c in r["changes"])
+    # Branch A compared to branch A — never A crossed onto B.
+    assert "v2015" in deleted and "v2021" in added
+    assert "Beta" not in deleted and "Beta" not in added
+    assert any("chaining variant" in n for n in r["notes"])
+
+
+def test_explicit_act_section_ref_beats_lineage(dbs):
+    """A user-supplied act section ('…, Sec. 2') is authoritative over
+    cross-endpoint lineage matching and reports itself as explicit."""
+    r = texttools.compare_section_versions(
+        dbs, "GOV", "99995", from_ref="Stats. 2019, Ch. 10, Sec. 2",
+        to_ref="Stats. 2021, Ch. 11, Sec. 2")
+    assert r["from"]["block"] == "SEC. 2."
+    assert r["from"]["selection_method"] == "explicit_ref"
+    assert r["to"]["selection_method"] == "explicit_ref"
+
+
+def test_no_lineage_anywhere_warns_on_both_ends(dbs):
+    """§ 99994's blocks carry no lineage parentheticals: nothing can
+    chain, both ends fall back to print order, and the warning must
+    name both citations and say the pairing may cross branches."""
+    r = texttools.compare_section_versions(
+        dbs, "GOV", "99994", from_ref="Stats. 2019, Ch. 12",
+        to_ref="Stats. 2021, Ch. 13")
+    assert r["from"]["selection_method"] == "first_printed"
+    assert r["to"]["selection_method"] == "first_printed"
+    (w,) = r["warnings"]
+    assert "Stats. 2019, Ch. 12" in w and "Stats. 2021, Ch. 13" in w
+    assert "unrelated statutory branches" in w
+
+
+# ---- LEG-2: operative clauses + never-operative baseline ----
+
+def test_never_operative_baseline_flagged(dbs):
+    """§ 99996's prior version said 'operative January 1, 2024' and the
+    operative chapter took effect January 1, 2023 — the strikeout side
+    never became law and must say so, endpoint and warning both."""
+    r = texttools.compare_section_versions(dbs, "GOV", "99996")
+    assert r["from"]["citation"] == "Stats. 2020, Ch. 14"
+    assert r["from"]["block"] == "SEC. 2."  # the note's act-section pick
+    assert r["from"]["never_operative"] is True
+    assert r["from"]["operative_clauses"] == [
+        "(b) This section shall become operative January 1, 2024."]
+    (w,) = r["warnings"]
+    assert "never became operative law" in w
+    assert "Stats. 2020, Ch. 14" in w
+
+
+def test_operative_clause_absent_when_text_has_none(dbs):
+    r = texttools.compare_section_versions(dbs, "GOV", "99999")
+    assert "operative_clauses" not in r["from"]
+    assert "never_operative" not in r["from"]
+    assert "warnings" not in r
+
+
+def test_delayed_act_operativity_suppresses_never_operative(dbs):
+    """§ 99993, the PEN 290.46 shape: the amending act was EFFECTIVE on
+    the baseline's operative date but OPERATIVE a year later, so the
+    baseline governed all of 2023 — never_operative must not fire
+    (round-1 adversarial finding: supersession is when the act
+    operates, not when it is effective)."""
+    r = texttools.compare_section_versions(dbs, "GOV", "99993")
+    assert r["from"]["citation"] == "Stats. 2020, Ch. 15"
+    assert r["from"]["operative_clauses"]  # clause still surfaced
+    assert "never_operative" not in r["from"]
+    assert "warnings" not in r
+
+
+def test_own_provisions_operative_date_does_not_delay_supersession(dbs):
+    """§ 99990: 'Operative July 1, 2023, by its own provisions' is the
+    AMENDED text's own delayed operativity, not the act's — the
+    baseline was still superseded effective January 1, 2023, on its own
+    operative date, and never_operative must fire (round-2 adversarial
+    finding: an unattributed Operative match suppressed 24 of 25 real
+    fires to fix one)."""
+    r = texttools.compare_section_versions(dbs, "GOV", "99990")
+    assert r["from"]["citation"] == "Stats. 2020, Ch. 16"
+    assert r["from"]["never_operative"] is True
+    (w,) = r["warnings"]
+    assert "never became operative law" in w
+
+
+def test_measure_ref_never_serves_empty_repealed_block(dbs):
+    """AB 98's latest print repeals and re-adds § 99989: the measure
+    endpoint must compare the ADDED block's replacement text, never the
+    empty repealed block that prints first — and a forced pick raises
+    no print-order warning (round-2 adversarial finding: the chapter
+    path was fixed, the measure path rendered whole sections as pure
+    strikeout)."""
+    r = texttools.compare_section_versions(dbs, "GOV", "99989",
+                                           to_ref="AB 98")
+    assert r["to"]["block"] == "SEC. 2."
+    assert r["to"]["action"].startswith("added")
+    assert "warnings" not in r
+    added = " ".join(c.get("added") or "" for c in r["changes"])
+    assert "Proposed replacement" in added
+
+
+def test_forced_repeal_and_add_pick_does_not_warn(dbs):
+    """§ 99997's chain has no hints anywhere, but Stats. 2019, Ch. 30
+    prints one repealed block and ONE non-repealed block: the pick is
+    forced, not print-order luck, so no top-level warning (round-1
+    adversarial finding)."""
+    r = texttools.compare_section_versions(dbs, "GOV", "99997")
+    assert r["from"]["citation"] == "Stats. 2019, Ch. 30"
+    assert "warnings" not in r
+
+
 def test_pre_1989_ref_is_marked(dbs):
     r = texttools.compare_section_versions(
         dbs, "GOV", "54953", from_ref="Stats. 1984, Ch. 161")
@@ -810,6 +1157,120 @@ def test_untexted_modern_print(dbs):
     assert "coverage" not in r
 
 
+def test_bill_compare_section_filter(dbs):
+    """LEG-4: the oversize escape hatch — one code section's blocks
+    redlined across two prints, no title/digest part. AB 831's block
+    renumbered SECTION 1 → SEC. 2 between prints 98 and 94, so the
+    order-zip pairing must hold across the heading shift."""
+    r = texttools.compare_bill_versions(
+        dbs, "AB 831", from_version="98", to_version="chaptered",
+        section_filter="B&P Code 17539.1")
+    assert_envelope(r)
+    assert r["section_filter"] == "BPC 17539.1"
+    assert "title_and_digest" not in r and "body" not in r
+    (b,) = r["blocks"]
+    assert b["from_block"]["heading"] == "SECTION 1."
+    assert b["to_block"]["heading"] == "SEC. 2."
+    assert isinstance(b["identical"], bool)
+    if not b["identical"]:
+        assert b["redline_markdown"]
+        assert r["notes"][0] == texttools.VERBATIM_NOTE
+
+
+def test_bill_compare_section_filter_one_sided_block(dbs):
+    """AB 831's introduced print carries no 17539.1 block (spot-bill
+    shape): the filtered compare serves the chaptered block as a one-
+    sided all-additions entry, never a KeyError or a silent miss."""
+    r = texttools.compare_bill_versions(
+        dbs, "AB 831", from_version="introduced",
+        to_version="chaptered", section_filter="BPC 17539.1")
+    (b,) = r["blocks"]
+    assert "from_block" not in b
+    assert b["to_block"]["heading"] == "SEC. 2."
+    assert "only in the to-print" in b["statement"]
+    assert b["identical"] is False
+    assert b["redline_markdown"].startswith("*")  # all additions
+
+
+def test_bill_compare_section_filter_miss_serves_index(dbs):
+    r = texttools.compare_bill_versions(
+        dbs, "AB 831", from_version="introduced",
+        to_version="chaptered", section_filter="PEN 187")
+    assert r["blocks"] == []
+    assert r["sections_index"]
+    assert any("No enacting section" in n for n in r["notes"])
+
+
+def test_bill_compare_section_filter_parse_error(dbs):
+    r = texttools.compare_bill_versions(
+        dbs, "AB 831", section_filter="gibberish")
+    assert "error" in r and "expected_format" in r
+
+
+def test_bill_compare_empty_section_filter_means_unfiltered(dbs):
+    """section_filter="" behaves like the omitted argument, matching
+    get_bill_text's truthiness contract (round-1 adversarial finding)."""
+    r = texttools.compare_bill_versions(dbs, "AB 831", section_filter="")
+    assert "title_and_digest" in r and "body" in r
+
+
+def test_added_repeal_block_is_never_identical(dbs):
+    """AB 97's chaptered print newly repeals § 99992 (the introduced
+    print doesn't touch it). A repealed block has an empty body, so the
+    old ""→"" diff rolled this up as identical:true — the most
+    consequential kind of amendment reported as no change (round-1
+    adversarial finding, confirmed twice)."""
+    r = texttools.compare_bill_versions(
+        dbs, "AB 97", session="2021-2022", from_version="introduced",
+        to_version="chaptered", section_filter="GOV 99992")
+    (b,) = r["blocks"]
+    assert "from_block" not in b
+    assert b["to_block"]["action"] == "repealed"
+    assert b["identical"] is False
+    assert "repeals Government Code § 99992" in b["statement"]
+    assert r["identical"] is False
+    assert "statement" not in r  # no "No textual change" claim
+
+
+def test_same_repeal_in_both_prints_is_identical(dbs):
+    """Both AB 97 prints repeal § 99991 identically: the paired empty
+    bodies are a genuine no-change."""
+    r = texttools.compare_bill_versions(
+        dbs, "AB 97", session="2021-2022", from_version="introduced",
+        to_version="chaptered", section_filter="GOV 99991")
+    (b,) = r["blocks"]
+    assert b["from_block"]["action"] == "repealed"
+    assert b["to_block"]["action"] == "repealed"
+    assert b["identical"] is True
+    assert r["identical"] is True
+
+
+def test_pair_blocks_by_lineage_then_heading_then_order():
+    """Unit: lineage identity pairs across renumbered headings; the
+    order-zip mops up; leftovers surface as one-sided pairs."""
+    from server.billtext import SectionBlock
+
+    def blk(heading, lineage=None, body="x"):
+        return SectionBlock(heading=heading, action="amended to read",
+                            lineage=lineage, intro="", body=body)
+
+    a1 = blk("SECTION 1.", "as amended by Section 1 of Chapter 9")
+    a2 = blk("SEC. 2.", "as amended by Section 2 of Chapter 9")
+    b1 = blk("SEC. 3.", "as amended by Section 2 of Chapter 9")
+    b2 = blk("SEC. 4.", "as amended by Section 1 of Chapter 9")
+    b3 = blk("SEC. 5.")
+    pairs = texttools._pair_blocks([a1, a2], [b1, b2, b3])
+    # lineage pairs a2->b1 and a1->b2 despite crossed headings; b3 is
+    # new on the to side.
+    assert (a2, b1) in pairs and (a1, b2) in pairs
+    assert (None, b3) in pairs
+    # order-zip: no lineage anywhere -> pair in print order
+    c1, c2 = blk("SECTION 1."), blk("SEC. 2.")
+    d1 = blk("SEC. 4.")
+    pairs = texttools._pair_blocks([c1, c2], [d1])
+    assert (c1, d1) in pairs and (c2, None) in pairs
+
+
 def test_swapped_direction_notes(dbs):
     r = texttools.compare_bill_versions(dbs, "AB 831",
                                         from_version="chaptered",
@@ -886,6 +1347,9 @@ def test_work_guard_refuses_before_computing(dbs, monkeypatch):
     # The digest part is still served in full.
     assert "unavailable" not in r["title_and_digest"]
     assert r["identical"] is False
+    # Every refusal carries the section_filter escape hatch (LEG-4).
+    assert "section_filter" in body["statement"]
+    assert body["sections_index"]
 
 
 def test_output_cap_serves_counts_instead(dbs, monkeypatch):
@@ -906,9 +1370,34 @@ def test_output_cap_serves_counts_instead(dbs, monkeypatch):
     assert "serving limit" in body["statement"]
     assert sum(body["change_counts"].values()) == \
         len(r_full["body"]["changes"])
-    # A giant markdown with modest edits still serves the change list.
-    assert body["changes"] == r_full["body"]["changes"]
+    # A giant markdown with modest edits still serves the change list —
+    # UNCLIPPED: with the redline refused it is the primary payload,
+    # while the full-serve response clips whole-provision entries that
+    # duplicate redline lines (LEG-5). Entry-by-entry, the clipped
+    # response must be a prefix view of the refusal's full text.
     assert "included in full" in body["statement"]
+    full, clipped = body["changes"], r_full["body"]["changes"]
+    assert len(full) == len(clipped)
+    assert not any(c.get("truncated") for c in full)
+    saw_truncated = False
+    for fc, cc in zip(full, clipped):
+        assert fc["kind"] == cc["kind"]
+        assert set(cc) - {"truncated"} == set(fc)
+        for f in ("deleted", "added"):
+            if f not in cc:
+                continue
+            if cc.get("truncated"):
+                saw_truncated = True
+                assert cc[f].endswith("…")
+                assert len(cc[f]) == texttools._CHANGE_CLIP
+                assert fc[f].startswith(cc[f][:-1])
+            else:
+                assert fc[f] == cc[f]
+    assert saw_truncated  # AB 831 carries provisions past the clip
+    # The refusal now names the section_filter escape hatch and the
+    # to-print's index (LEG-4), not the pre-feature manual workflow.
+    assert "section_filter" in body["statement"]
+    assert body["sections_index"]
 
 
 # =========================================================================

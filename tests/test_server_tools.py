@@ -36,6 +36,43 @@ def assert_envelope(r):
     assert r["current_session"] == "2025-2026"
 
 
+def test_envelope_law_source_recency(tmp_path):
+    """LEG-8: law_source_modified rides the envelope when the artifact
+    carries it; past the weekly-cadence margin a staleness warning
+    fires; a fresh mirror stays quiet."""
+    import datetime
+    import sqlite3
+
+    from server.db import envelope
+
+    def con_with(lsm):
+        con = sqlite3.connect(":memory:")
+        con.execute("CREATE TABLE meta(key PRIMARY KEY, value)")
+        rows = [("law_extract_date", "2026-07-21 01:02:19"),
+                ("bill_extract_date", "2026-08-08 19:12:45"),
+                ("session_year", "20252026")]
+        if lsm:
+            rows.append(("law_source_modified", lsm))
+        con.executemany("INSERT INTO meta VALUES (?,?)", rows)
+        return con
+
+    def stamp(days_ago):
+        return (datetime.datetime.now(datetime.UTC)
+                - datetime.timedelta(days=days_ago)
+                ).strftime("%Y-%m-%d %H:%M:%S")
+
+    fresh = envelope(con_with(stamp(2)), {})
+    assert fresh["law_source_modified"]
+    assert "staleness_warning" not in fresh
+
+    stale = envelope(con_with(stamp(30)), {})
+    assert "30 days ago" in stale["staleness_warning"]
+
+    legacy = envelope(con_with(None), {})  # pre-fix artifact
+    assert "law_source_modified" not in legacy
+    assert "staleness_warning" not in legacy
+
+
 # --- tool 1: get_section -------------------------------------------------
 
 def test_get_section(dbs):

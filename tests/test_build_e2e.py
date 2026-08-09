@@ -24,10 +24,23 @@ def _zip(tree, out):
 @pytest.fixture(scope="module")
 def built(mini_zip, tmp_path_factory):
     out = tmp_path_factory.mktemp("db") / "current.db"
-    report = build_current_db(mini_zip, out)
+    report = build_current_db(
+        mini_zip, out, law_source_modified="2026-08-03 04:25:31")
     con = sqlite3.connect(out)
     yield con, report, out
     con.close()
+
+
+def test_law_source_modified_in_meta(built):
+    """LEG-8: mirror recency (the publisher's zip timestamp) is recorded
+    beside data recency (max trans_update), so a quiet legislative
+    stretch can't read as a stalled sync."""
+    con, report, _ = built
+    assert report.law_source_modified == "2026-08-03 04:25:31"
+    (val,) = con.execute(
+        "SELECT value FROM meta WHERE key='law_source_modified'"
+    ).fetchone()
+    assert val == "2026-08-03 04:25:31"
 
 
 def test_tables_loaded(built):
