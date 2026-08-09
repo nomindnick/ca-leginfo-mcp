@@ -1,0 +1,5 @@
+# Keep the `railway up` upload to what the build needs — local tooling
+# state and the setup-guide sources have no business in the image.
+.claude/
+docs/
+.git/
