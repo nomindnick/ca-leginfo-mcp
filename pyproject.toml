@@ -1,6 +1,6 @@
 [project]
 name = "ca-leginfo-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server and ingest pipeline for California statutes and legislation (pubinfo bulk data)"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
