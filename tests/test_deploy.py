@@ -46,24 +46,23 @@ def test_law_zip_modified_from_sidecar(tmp_path):
     assert nightly.law_zip_modified(zip_path) is None
 
 
-def test_nightly_main_threads_law_source_modified(tmp_path, monkeypatch):
-    """LEG-8's single integration point: main() must pass the sidecar
-    timestamp into build_current_db (round-1 adversarial finding: with
-    the kwarg deleted, the suite stayed green)."""
+def _default_fetch(name, dest, *, conditional=False):
+    dest.write_bytes(b"zip")
+    if conditional:
+        dest.with_name(dest.name + ".lastmod").write_text(
+            "Mon, 03 Aug 2026 04:25:31 GMT")
+    return True
+
+
+def _nightly_harness(tmp_path, monkeypatch, fetch=_default_fetch):
+    """Stub every side effect of nightly.main(); returns the kwargs
+    build_current_db was called with."""
     from types import SimpleNamespace
 
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(nightly, "detect_law_zip_name",
                         lambda: "pubinfo_2025.zip")
-
-    def fake_fetch(name, dest, *, conditional=False):
-        dest.write_bytes(b"zip")
-        if conditional:
-            dest.with_name(dest.name + ".lastmod").write_text(
-                "Mon, 03 Aug 2026 04:25:31 GMT")
-        return True
-
-    monkeypatch.setattr(nightly, "fetch", fake_fetch)
+    monkeypatch.setattr(nightly, "fetch", fetch)
     monkeypatch.setattr(nightly, "freshest_daily", lambda: ("Mon", 0.0))
     seen = {}
 
@@ -84,8 +83,81 @@ def test_nightly_main_threads_law_source_modified(tmp_path, monkeypatch):
         put_object=lambda **k: None))
     monkeypatch.setattr(nightly.r2sync, "upload",
                         lambda s3, src, key: None)
+    return seen
+
+
+def test_nightly_main_threads_law_source_modified(tmp_path, monkeypatch):
+    """LEG-8's single integration point: main() must pass the sidecar
+    timestamp into build_current_db (round-1 adversarial finding: with
+    the kwarg deleted, the suite stayed green)."""
+    seen = _nightly_harness(tmp_path, monkeypatch)
     assert nightly.main() == 0
     assert seen["law_source_modified"] == "2026-08-03 04:25:31"
+
+
+def test_nightly_survives_missing_incremental(tmp_path, monkeypatch):
+    """The 2026-08-10 crash: pubinfo_[Day].zip 404'd after both big
+    downloads succeeded. The incremental is optional — the build must
+    proceed without it, never die on it."""
+    import urllib.error
+
+    def fetch(name, dest, *, conditional=False):
+        if name == "pubinfo_Mon.zip":
+            raise urllib.error.HTTPError(name, 404, "Not Found", None,
+                                         None)
+        return _default_fetch(name, dest, conditional=conditional)
+
+    seen = _nightly_harness(tmp_path, monkeypatch, fetch)
+    assert nightly.main() == 0
+    assert seen["incremental_zip"] is None
+
+
+def test_nightly_law_fetch_failure_uses_cached_zip(tmp_path, monkeypatch):
+    """A failed weekly law-zip download builds from the cached copy
+    when one exists — and stays fatal when none does (no law data is
+    not a servable artifact)."""
+    import urllib.error
+
+    def fetch(name, dest, *, conditional=False):
+        if conditional:
+            raise urllib.error.HTTPError(name, 500, "boom", None, None)
+        return _default_fetch(name, dest, conditional=conditional)
+
+    (tmp_path / "pubinfo_2025.zip").write_bytes(b"cached")
+    seen = _nightly_harness(tmp_path, monkeypatch, fetch)
+    assert nightly.main() == 0
+    assert seen  # build ran, from the cached zip
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _nightly_harness(empty, monkeypatch, fetch)
+    with pytest.raises(urllib.error.HTTPError):
+        nightly.main()
+
+
+def test_nightly_success_ping(tmp_path, monkeypatch):
+    """NIGHTLY_SUCCESS_PING_URL is hit exactly once after a successful
+    upload (dead-man's switch); ping failures never fail the build."""
+    import urllib.request
+
+    hits = []
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_open(req, timeout=None):
+        hits.append(req.full_url)
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_open)
+    _nightly_harness(tmp_path, monkeypatch)
+    monkeypatch.setenv("NIGHTLY_SUCCESS_PING_URL", "https://hc.example/p")
+    assert nightly.main() == 0
+    assert hits == ["https://hc.example/p"]
 
 
 # --- r2sync etag sidecar -------------------------------------------------

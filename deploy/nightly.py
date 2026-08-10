@@ -162,14 +162,29 @@ def main() -> int:
 
     law_name = detect_law_zip_name()
     law_zip = work / law_name
-    fetch(law_name, law_zip, conditional=True)
+    try:
+        fetch(law_name, law_zip, conditional=True)
+    except Exception as e:  # cached copy beats no build
+        if not law_zip.exists():
+            raise
+        log.warning("law zip fetch failed (%r) — building from the "
+                    "cached copy", e)
     law_modified = law_zip_modified(law_zip)
 
     day, _ = freshest_daily()
     daily_zip = work / "daily.zip"
-    fetch(f"pubinfo_daily_{day}.zip", daily_zip)
+    fetch(f"pubinfo_daily_{day}.zip", daily_zip)  # no bills, no build
     inc_zip = work / "incremental.zip"
-    fetch(f"pubinfo_{day}.zip", inc_zip)
+    try:
+        fetch(f"pubinfo_{day}.zip", inc_zip)
+    except Exception as e:  # noqa: BLE001 — the incremental is optional
+        # The small per-day zip exists only in case LAW tables ever ship
+        # mid-week (expected around January); the publisher rotates it
+        # and a 404 is routine near day boundaries. Crashing here lost
+        # the 2026-08-10 run after both big downloads had succeeded.
+        log.warning("incremental pubinfo_%s.zip unavailable (%r) — "
+                    "building without it", day, e)
+        inc_zip = None
 
     out_tmp = work / "current.new.db"
     out_tmp.unlink(missing_ok=True)
@@ -203,6 +218,18 @@ def main() -> int:
     log.info("nightly complete in %.0f s (law %s, bills %s)",
              time.time() - t0, report.law_extract_date,
              report.bill_extract_date)
+    ping = os.environ.get("NIGHTLY_SUCCESS_PING_URL")
+    if ping:
+        # Dead-man's switch (e.g. healthchecks.io): a missed ping means
+        # the cron never ran or never finished — the failure class
+        # /health/fresh can only surface after the artifact goes stale.
+        try:
+            with urllib.request.urlopen(
+                    urllib.request.Request(ping, headers=_UA),
+                    timeout=30):
+                pass
+        except Exception as e:  # noqa: BLE001 — never fail a good build
+            log.warning("success ping failed: %r", e)
     return 0
 
 

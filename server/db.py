@@ -101,6 +101,46 @@ def fmt_session(session_year: str | None) -> str | None:
 # every response should say so, not just the /health endpoint.
 STALE_LAW_SOURCE_DAYS = 10
 
+# The nightly rebuilds the artifact every day regardless of legislative
+# quiet, so build_utc is the one timestamp that must always advance:
+# older than this means the pipeline failed, the gate blocked, or the
+# server stopped picking artifacts up. 30h = one nightly + retry slack
+# (the 2026-08-10 crash recovered in 3h; this still alerts same-day).
+STALE_BUILD_HOURS = 30
+
+
+def _parse_meta_ts(value) -> datetime.datetime | None:
+    try:
+        return datetime.datetime.strptime(
+            value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def freshness(meta: dict,
+              now: datetime.datetime | None = None
+              ) -> tuple[bool, list[str]]:
+    """(fresh, problems) for a serving artifact's meta — the contract
+    behind /health/fresh, split out so monitors' thresholds are unit-
+    testable. End-to-end by construction: whichever link breaks
+    (publisher, nightly, sanity gate, upload, server pickup), build_utc
+    or law_source_modified stops advancing on the SERVING artifact."""
+    now = now or datetime.datetime.now(datetime.UTC)
+    problems = []
+    bu = _parse_meta_ts(meta.get("build_utc"))
+    if bu is None:
+        problems.append("build_utc missing or unparseable")
+    elif now - bu > datetime.timedelta(hours=STALE_BUILD_HOURS):
+        problems.append(
+            f"serving artifact built {(now - bu).total_seconds() / 3600:.0f}h "
+            f"ago — over the {STALE_BUILD_HOURS}h nightly threshold")
+    lsm = _parse_meta_ts(meta.get("law_source_modified"))
+    if lsm and now - lsm > datetime.timedelta(days=STALE_LAW_SOURCE_DAYS):
+        problems.append(
+            f"publisher's law zip last modified {(now - lsm).days}d ago — "
+            f"over the {STALE_LAW_SOURCE_DAYS}d weekly threshold")
+    return not problems, problems
+
 
 def envelope(con_current: sqlite3.Connection, payload: dict,
              notes: list[str] | None = None) -> dict:

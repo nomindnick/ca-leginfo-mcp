@@ -36,6 +36,41 @@ def assert_envelope(r):
     assert r["current_session"] == "2025-2026"
 
 
+def test_freshness_thresholds():
+    """The /health/fresh contract: build_utc must advance nightly (30h
+    threshold), the publisher's law zip weekly (10d); a pre-LEG-8
+    artifact without law_source_modified judges on build_utc alone."""
+    import datetime
+
+    from server.db import freshness
+
+    now = datetime.datetime(2026, 8, 10, 15, 0,
+                            tzinfo=datetime.UTC)
+
+    def ts(**delta):
+        return (now - datetime.timedelta(**delta)).strftime(
+            "%Y-%m-%d %H:%M:%S")
+
+    ok, problems = freshness(
+        {"build_utc": ts(hours=5), "law_source_modified": ts(days=2)},
+        now=now)
+    assert ok and not problems
+
+    ok, problems = freshness({"build_utc": ts(hours=31)}, now=now)
+    assert not ok and "31h" in problems[0]
+
+    ok, problems = freshness(
+        {"build_utc": ts(hours=5), "law_source_modified": ts(days=11)},
+        now=now)
+    assert not ok and "11d" in problems[0]
+
+    ok, problems = freshness({}, now=now)
+    assert not ok and "build_utc missing" in problems[0]
+
+    ok, _ = freshness({"build_utc": ts(hours=29)}, now=now)
+    assert ok  # legacy artifact, no law_source_modified: build_utc rules
+
+
 def test_envelope_law_source_recency(tmp_path):
     """LEG-8: law_source_modified rides the envelope when the artifact
     carries it; past the weekly-cadence margin a staleness warning

@@ -1,0 +1,23 @@
+# Gate for Railway's "wait for CI" auto-deploys: a push to main deploys
+# only after this passes. Same checks the pre-deploy convention ran by
+# hand (ruff over the shipped packages + the full suite).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev,deploy]"
+      - run: ruff check server ingest deploy tests
+      - run: pytest -q

@@ -20,7 +20,12 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from server import __version__, texttools, tools
-from server.db import ARCHIVE_DB_ENV, CURRENT_DB_ENV, Databases
+from server.db import (
+    ARCHIVE_DB_ENV,
+    CURRENT_DB_ENV,
+    Databases,
+    freshness,
+)
 
 log = logging.getLogger("server.app")
 
@@ -251,6 +256,32 @@ async def health(request):
     # empty in a health readout.
     return JSONResponse({"ok": True, "archive": dbs.has_archive,
                          **{k: v for k, v in meta.items() if v}})
+
+
+@mcp.custom_route("/health/fresh", methods=["GET"])
+async def health_fresh(request):
+    """Freshness gate for EXTERNAL monitors: 200 only while the serving
+    artifact is current, 503 with reasons otherwise. Railway's deploy
+    healthcheck must stay on /health, which never fails for
+    stale-but-servable data — a code deploy must not be blocked by a
+    stalled publisher or a missed cron."""
+    from starlette.responses import JSONResponse
+
+    dbs = _get_dbs()
+    try:
+        with dbs.current() as con:
+            meta = dict(con.execute(
+                "SELECT key, value FROM meta WHERE key IN "
+                "('build_utc', 'law_source_modified', "
+                "'law_extract_date', 'bill_extract_date')"))
+    except Exception as e:  # noqa: BLE001 — a monitor needs an answer
+        return JSONResponse({"fresh": False, "problems": [repr(e)]},
+                            status_code=503)
+    fresh, problems = freshness(meta)
+    return JSONResponse(
+        {"fresh": fresh, "problems": problems,
+         **{k: v for k, v in meta.items() if v}},
+        status_code=200 if fresh else 503)
 
 
 def main(argv: list[str] | None = None) -> None:
