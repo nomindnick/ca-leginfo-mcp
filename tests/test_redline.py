@@ -247,6 +247,201 @@ def test_segments_split_only_after_sentence_punctuation():
         ["pursuant to subdivision (b) of Section 3, the clerk acts."]
 
 
+def test_segmentation_is_layout_blind():
+    """Newlines NEVER decide segmentation: three 2026-08 adversarial
+    rounds proved any newline-derived rule fabricates changes on real
+    corpus layouts (GOV 13311.1, PEN 803, CIV 1189). Identical words
+    must segment identically whatever the layout."""
+    shapes = [
+        ("(4) additional teleconference locations\n(c) (1) No "
+         "legislative body shall act."),
+        ("(2) the designation of any such series; and\n(3) The rights "
+         "and preferences granted."),
+        ("(c) The fee is three hundred dollars ($300).\n(d)\n\n(1)\n"
+         "The fee for an investment adviser is a flat charge."),
+        ("(3) Signature of the circulator\n(City)\n\n(d) A county "
+         "elections official shall accept the petition."),
+        ("(h) Held in People v. Superior Court\n(Laff) (2001) 25 "
+         "Cal.4th 703, the statute of limitations was tolled."),
+    ]
+    for raw in shapes:
+        assert _segments(raw) == _segments(" ".join(raw.split())), raw
+
+
+def test_segments_split_through_closing_quote_and_question_mark():
+    """A provision ending in quoted material ("…is a criminal
+    offense.”") or a question mark is still a boundary — 10k such
+    points corpus-wide merged under the bare-punctuation rule."""
+    assert _segments(
+        "(a) Voting another's ballot is “a criminal offense.” "
+        "(b) The elections official shall provide a replacement.") == \
+        ['(a) Voting another\'s ballot is "a criminal offense."',
+         "(b) The elections official shall provide a replacement."]
+    # Glued after the quote (bill-lob layout): deglued and split alike.
+    assert _segments(
+        "(a) Voting another's ballot is “a criminal offense.”"
+        "(b)The elections official shall provide a replacement.") == \
+        ['(a) Voting another\'s ballot is "a criminal offense."',
+         "(b) The elections official shall provide a replacement."]
+    assert _segments(
+        "(1) Where do you plan to sleep? (2) Have you slept in a "
+        "shelter?") == \
+        ["(1) Where do you plan to sleep?",
+         "(2) Have you slept in a shelter?"]
+
+
+def test_pre1999_marker_per_line_layout_segments_like_flowed():
+    """1989–1997 chaptered lobs print each marker on its own line
+    where law lobs flow it. Word-identical text must segment
+    identically across those layouts, or verbatim re-enactments
+    redline dirty (round-1 finding: CORP 7341 fabricated a
+    struck-and-re-added provision)."""
+    law = ("(2) It provides the giving of 15 days' prior notice; and\n"
+           "(3) It provides an opportunity to be heard.")
+    lob = ("(2) It provides the giving of 15 days' prior notice; "
+           "and\n\n\n(3)\nIt provides an opportunity to be heard.")
+    assert _segments(law) == _segments(lob)
+    assert redline(lob, law).identical
+
+
+def test_designator_alone_on_line_stays_with_its_provision():
+    """2026-08 adversarial round: a designator alone on its line
+    ("(d)\\n(1)\\nThe fee…", pre-1999 layout) must not be orphaned onto
+    the tail of the previous provision — CORP 25608.1 rendered a
+    fabricated "(d)" edit. The split lands before the whole chain,
+    never inside it."""
+    assert _segments(
+        "(c) The fee is three hundred dollars ($300).\n(d)\n(1) The fee "
+        "for an investment adviser is a flat charge.") == \
+        ["(c) The fee is three hundred dollars ($300).",
+         ("(d) (1) The fee for an investment adviser is a flat "
+          "charge.")]
+    # Every layout of the same chain must segment like the flowed
+    # form — blank lines, trailing spaces and CRs included (round-2
+    # audit: a blank line defeated fixed-width lookbehinds and tore
+    # "(Seal)"/"(d)" off as phantom provisions, CIV 1189).
+    flowed = _segments(
+        "(c) The fee is three hundred dollars ($300). (d) (1) The fee "
+        "for an investment adviser is a flat charge.")
+    for chain in ("(d)\n(1)\nThe", "(d)\n\n(1) The", "(d) \n(1) The",
+                  "(d)\r\n(1)\r\nThe", "(d)\n\n\n(1)\n\nThe"):
+        layout = ("(c) The fee is three hundred dollars ($300).\n"
+                  f"{chain} fee for an investment adviser is a flat "
+                  "charge.")
+        assert _segments(layout) == flowed, chain
+
+
+def test_asymmetric_merge_repairs_against_counterpart():
+    """NEW-1 (2026-08 follow-up report): AB 361 SEC. 4's (b)(4) ends
+    "…locations" with no period in the official XML, merging (b)(4)
+    and (c)(1) into one segment while the counterpart splits them.
+    The counterpart-oracle repair splits the merged side; the diff
+    then shows only the real difference (the missing period)."""
+    merged = ("(4) Nothing in this section shall prohibit a local "
+              "agency from providing additional teleconference "
+              "locations (c) (1) No legislative body shall take "
+              "action by secret ballot, whether preliminary or final.")
+    split = ("(4) Nothing in this section shall prohibit a local "
+             "agency from providing additional teleconference "
+             "locations. (c) (1) No legislative body shall take "
+             "action by secret ballot, whether preliminary or final.")
+    r = redline(merged, split)
+    assert [c.kind for c in r.changes] == ["edit"]
+    assert r.changes[0].deleted == "locations"
+    assert r.changes[0].added == "locations."
+    # Mirror direction repairs the same way.
+    r2 = redline(split, merged)
+    assert [c.kind for c in r2.changes] == ["edit"]
+
+
+def test_merge_repair_with_deleted_counterpart():
+    """The merged provision's own counterpart may be gone — in NEW-1
+    the to-version deleted (b)(4) but kept (c)(1). A whole counterpart
+    segment ending the merged segment at a "(…)" designator splits it,
+    so (c)(1) reads as unchanged and only (b)(4) is struck."""
+    merged = ("(4) Nothing in this section shall prohibit a local "
+              "agency from providing additional teleconference "
+              "locations (c) (1) No legislative body shall take "
+              "action by secret ballot, whether preliminary or final.")
+    kept = ("(c) (1) No legislative body shall take action by secret "
+            "ballot, whether preliminary or final.")
+    r = redline(merged, kept)
+    assert [c.kind for c in r.changes] == ["deleted_provision"]
+    assert r.changes[0].deleted.startswith("(4) Nothing")
+    assert "locations (c)" not in r.markdown.split("~~")[1]
+    assert kept in r.markdown.split("\n")
+
+
+def test_merge_repair_never_strands_a_bare_designator():
+    """Round-4 audit (SB 459): renumbering "(a) (1) Text…" -> "(1)
+    Text…" must not cut the designator chain and serve ~~(a)~~ as a
+    whole deleted provision. Both halves of a suffix cut are floored,
+    so the repair stands down and the word-diff strikes "(a)" inline."""
+    old = ("(a) (1) A law enforcement personnel, whether or not a "
+           "party to an action, shall not be examined about the "
+           "record.")
+    new = ("(1) A law enforcement personnel, whether or not a party "
+           "to an action, shall not be examined about the record.")
+    r = redline(old, new)
+    assert [c.kind for c in r.changes] == ["edit"]
+    assert r.changes[0].deleted == "(a)"
+    assert "~~(a)~~ (1) A law enforcement" in r.markdown
+
+
+def test_merge_repair_never_splits_an_equal_match():
+    """Round-4 audit (position-blind fabrication): when the old text
+    carries a provision twice — once standalone, once as the tail of a
+    merged segment — and only the standalone copy is repealed, the
+    byte-identical merged segment sits in an `equal` opcode and must
+    never be split one-sidedly into strikeout + re-insert."""
+    merged = ("(a) The board shall adopt regulations for the program "
+              "no later than the first day of July (c) (1) The board "
+              "shall convene an advisory committee for the program "
+              "each calendar year.")
+    standalone = ("(c) (1) The board shall convene an advisory "
+                  "committee for the program each calendar year.")
+    filler = "(b) Something else entirely here."
+    old = f"{standalone} {filler} {merged}"
+    new = f"{filler} {merged}"
+    r = redline(old, new)
+    assert [c.kind for c in r.changes] == ["deleted_provision"]
+    assert r.changes[0].deleted == standalone
+    assert merged in r.markdown.split("\n")
+
+
+def test_merge_repair_requires_content_agreement():
+    """No repair without token agreement: when the counterpart's text
+    actually differs, the merged segment stays whole and renders as a
+    genuine change — the oracle never guesses."""
+    merged = ("(4) Nothing in this section shall prohibit a local "
+              "agency from providing additional teleconference "
+              "locations (c) (1) No legislative body shall take "
+              "action by secret ballot, whether preliminary or final.")
+    changed = ("(c) (1) A legislative body may take action by open "
+               "rollcall vote at a noticed public meeting only.")
+    r = redline(merged, changed)
+    assert changed not in r.markdown.split("\n")  # no phantom "equal"
+    assert not r.identical
+
+
+def test_citation_line_wrap_does_not_split():
+    """A mid-sentence line wrap before a cited marker is not a
+    provision boundary: the split is decided solely by sentence
+    punctuation before the marker, and a citation follows a bare word
+    ("subdivision"), so no split — whatever the layout."""
+    assert _segments(
+        "(i) A local agency executive, as defined in subdivision\n"
+        "(d) of Section 3511.1.") == \
+        [("(i) A local agency executive, as defined in subdivision "
+          "(d) of Section 3511.1.")]
+    assert _segments(
+        "(1) Notwithstanding the quorum rules in paragraph (3) of "
+        "subdivision\n(b), if a health authority conducts a meeting.") \
+        == [("(1) Notwithstanding the quorum rules in paragraph (3) of "
+             "subdivision (b), if a health authority conducts a "
+             "meeting.")]
+
+
 def test_pair_floor_rejects_unrelated_provisions():
     """Below the 0.5 ratio floor, a replaced segment is a delete plus an
     insert — word-diffing unrelated provisions produces interleaved
@@ -260,6 +455,32 @@ def test_pair_floor_rejects_unrelated_provisions():
         ["deleted_provision", "new_provision"]
     assert f"~~{old}~~" in r.markdown
     assert f"*{new}*" in r.markdown
+
+
+def test_continuation_inserts_render_before_strikeout_block():
+    """LEG-6 (2026-08 follow-up report): between matched pairs,
+    unpaired NEW segments emit before unpaired old ones — the anchor's
+    subclauses land next to it instead of below a block of struck
+    provisions. Before any pair the strike-then-insert convention
+    holds (test_pair_floor_rejects_unrelated_provisions pins that)."""
+    anchor_old = "(a) The clerk shall certify the claim within 30 days."
+    anchor_new = "(a) The clerk shall certify the claim as follows:"
+    olds = [anchor_old,
+            ("(b) Notwithstanding any other law, the auditor reviews "
+             "every budget submission."),
+            "(c) Meetings occur quarterly at the county seat."]
+    news = [anchor_new,
+            ("(1) A certification of filing goes to the local agency "
+             "executive.")]
+    assert _pair(olds, news) == \
+        [(0, 0), (None, 1), (1, None), (2, None)]
+    r = redline("(x) Same intro applies here. " + " ".join(olds),
+                "(x) Same intro applies here. " + " ".join(news))
+    lines = r.markdown.split("\n")
+    ins = next(i for i, ln in enumerate(lines)
+               if ln.startswith("*(1)"))
+    dels = [i for i, ln in enumerate(lines) if ln.startswith("~~(")]
+    assert dels and ins < min(dels)
 
 
 def test_merge_ops_absorbs_short_equal_runs():

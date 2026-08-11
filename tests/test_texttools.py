@@ -897,7 +897,7 @@ def test_selection_method_reported_on_endpoints(dbs):
     r = texttools.compare_section_versions(dbs, "Gov. Code", "54953")
     assert r["from"]["selection_method"] == "history_note"
     assert r["to"]["selection_method"] == "first_active"
-    assert "warnings" not in r  # a hinted pick is sound, not warned
+    assert r["warnings"] == []  # a hinted pick is sound, not warned
 
 
 def test_ordinal_fallback_promotes_top_level_warning(dbs):
@@ -930,7 +930,7 @@ def test_chapter_pair_chains_via_lineage_when_walk_dies(dbs):
         "as amended by Section 1 of Chapter 10 of the Statutes of 2019"
     assert r["from"]["block"] == "SECTION 1."
     assert r["from"]["selection_method"] == "lineage_match"
-    assert "warnings" not in r
+    assert r["warnings"] == []  # present-but-empty on the clean path
     deleted = " ".join(c.get("deleted") or "" for c in r["changes"])
     added = " ".join(c.get("added") or "" for c in r["changes"])
     # Branch A compared to branch A — never A crossed onto B.
@@ -985,7 +985,7 @@ def test_operative_clause_absent_when_text_has_none(dbs):
     r = texttools.compare_section_versions(dbs, "GOV", "99999")
     assert "operative_clauses" not in r["from"]
     assert "never_operative" not in r["from"]
-    assert "warnings" not in r
+    assert r["warnings"] == []  # present-but-empty on the clean path
 
 
 def test_delayed_act_operativity_suppresses_never_operative(dbs):
@@ -998,7 +998,7 @@ def test_delayed_act_operativity_suppresses_never_operative(dbs):
     assert r["from"]["citation"] == "Stats. 2020, Ch. 15"
     assert r["from"]["operative_clauses"]  # clause still surfaced
     assert "never_operative" not in r["from"]
-    assert "warnings" not in r
+    assert r["warnings"] == []  # present-but-empty on the clean path
 
 
 def test_own_provisions_operative_date_does_not_delay_supersession(dbs):
@@ -1026,7 +1026,7 @@ def test_measure_ref_never_serves_empty_repealed_block(dbs):
                                            to_ref="AB 98")
     assert r["to"]["block"] == "SEC. 2."
     assert r["to"]["action"].startswith("added")
-    assert "warnings" not in r
+    assert r["warnings"] == []  # present-but-empty on the clean path
     added = " ".join(c.get("added") or "" for c in r["changes"])
     assert "Proposed replacement" in added
 
@@ -1038,7 +1038,7 @@ def test_forced_repeal_and_add_pick_does_not_warn(dbs):
     adversarial finding)."""
     r = texttools.compare_section_versions(dbs, "GOV", "99997")
     assert r["from"]["citation"] == "Stats. 2019, Ch. 30"
-    assert "warnings" not in r
+    assert r["warnings"] == []  # present-but-empty on the clean path
 
 
 def test_pre_1989_ref_is_marked(dbs):

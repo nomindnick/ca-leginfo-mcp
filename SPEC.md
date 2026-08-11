@@ -392,6 +392,41 @@ Pre-1999 bill-version comparison: unavailable-with-coverage-statement.
   max(trans_update) — data recency, which legitimately goes quiet for
   weeks mid-session.
 
+### Follow-up fixes (2026-08-10 report: NEW-1, LEG-6 residual, NIT-1)
+
+- **Segmentation is content-derived, full stop (NEW-1).** The
+  punctuation rule accepts `?` and one closing quote/bracket between
+  the sentence punctuation and the marker (quote-terminated provisions
+  and Q&A lists — ~10k merge points corpus-wide). Newline-anchored
+  splitting is PROHIBITED: five adversarial rounds proved every design
+  fabricates changes on real layouts (pre-1999 marker-per-line prints,
+  blank lines, case-name parentheticals like "(Laff) (2001)", inline
+  enumerations "…or (B) June 30, 2010.", acronym-resumed citations
+  "subdivision (c) VTA shall…"). A bare newline carries no local
+  signal separating a provision boundary from a mid-sentence
+  continuation.
+- **Asymmetric merges repair against the counterpart (NEW-1).** Where
+  a source's missing terminal punctuation merges two provisions on one
+  side only (AB 361 SEC. 4's "…locations" — the period is absent in
+  the publisher's own XML), `_repair_merges` splits the merged segment
+  when its token stream (trailing punctuation aside) is the join of
+  consecutive counterpart segments, or ends with one whole counterpart
+  segment (both halves ≥ 8 tokens, cut at a "(…)" designator). Scoped
+  to the segment-diff's replace ranges: equal matches are untouchable
+  (no one-sided splits of identical text), the oracle sees only the
+  same divergence, and cost follows diff size. The oracle is the other
+  version's content, so the repair equalizes segmentation and cannot
+  fabricate.
+- **Continuation inserts render beside their anchor (LEG-6).** Between
+  consecutive matched pairs, unpaired NEW segments emit before
+  unpaired old ones — "…taken:" reads into its (i)/(ii) subclauses
+  instead of below twenty struck provisions. Before any anchor the
+  strike-then-insert print convention holds. Full hierarchy-aware
+  alignment remains deferred; `[moved]` stays whole-provision
+  exact-match only, and the display note says so.
+- **`warnings` is always present on tool-9 compares (NIT-1)** — an
+  empty list on the clean path, never an absent key.
+
 ## 13. V2 data-handling rules (spike traps)
 
 - The first enacting section prints `SECTION 1.` (no dot after SECTION);

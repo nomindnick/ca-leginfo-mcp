@@ -103,8 +103,10 @@ _CHAIN_DEPTH = 25
 VERBATIM_NOTE = (
     "When displaying the redline, reproduce it verbatim rather than "
     "recomputing it — *italics* = added, ~~strikeout~~ = deleted (the "
-    "official bill-print convention); `[moved]` marks a provision "
-    "relocated or renumbered with its text otherwise unchanged. Never "
+    "official bill-print convention); `[moved]` marks a whole "
+    "provision relocated or renumbered with its text otherwise "
+    "unchanged — text that moved into or out of an amended provision "
+    "renders as strikeout plus insert instead. Never "
     "recompute or paraphrase the diff itself: language models are "
     "unreliable at computing diffs and reliable at copying them. You "
     "may summarize the changes in prose alongside the redline, but "
@@ -1371,9 +1373,10 @@ def compare_section_versions(dbs: Databases, code: str, section: str,
             "from": _strip(from_ep),
             "to": _strip(to_ep),
             "identical": r.identical,
+            # Always present, empty when clean: consumers check
+            # warnings.length and must not TypeError on the good path.
+            "warnings": warnings,
         }
-        if warnings:
-            payload["warnings"] = warnings
         if r.identical:
             payload["statement"] = (
                 f"No textual change: {naming.CODE_ALIASES[rc][0]} § {key} "
