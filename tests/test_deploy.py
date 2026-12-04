@@ -64,6 +64,8 @@ def _nightly_harness(tmp_path, monkeypatch, fetch=_default_fetch):
                         lambda: "pubinfo_2025.zip")
     monkeypatch.setattr(nightly, "fetch", fetch)
     monkeypatch.setattr(nightly, "freshest_daily", lambda: ("Mon", 0.0))
+    monkeypatch.setattr(nightly, "zip_bill_session", lambda p: "20252026")
+    monkeypatch.setattr(nightly, "archive_sessions", lambda: None)
     seen = {}
 
     def fake_build(law_zip, out, **kw):
@@ -158,6 +160,133 @@ def test_nightly_success_ping(tmp_path, monkeypatch):
     monkeypatch.setenv("NIGHTLY_SUCCESS_PING_URL", "https://hc.example/p")
     assert nightly.main() == 0
     assert hits == ["https://hc.example/p"]
+
+
+# --- session turnover ----------------------------------------------------
+
+def _never_called():
+    raise AssertionError("archive metadata read on a night with no rollover")
+
+
+def test_plan_normal_night_uses_daily_without_r2_call():
+    assert nightly.plan_bill_source(
+        "20252026", "20252026", "20252026", _never_called) == (
+            "daily", "daily zip")
+
+
+def test_plan_empty_daily_falls_back_to_session_zip():
+    """Dec 2026: after sine die the daily zip shipped no bills and every
+    night failed the gate. Bills now come from the weekly session zip."""
+    source, why = nightly.plan_bill_source(
+        None, "20252026", "20252026", _never_called)
+    assert source == "law"
+    assert "no bill data" in why
+
+
+def test_plan_rollover_allowed_once_archive_holds_outgoing_session():
+    source, why = nightly.plan_bill_source(
+        "20272028", "20252026", "20252026", lambda: {"1989", "2025"})
+    assert source == "daily"
+    assert "rollover 20252026 -> 20272028" in why
+
+
+def test_plan_rollover_deferred_until_archive_holds_outgoing_session():
+    """New-session bills arrive before 2025-26 is in archive.db: keep
+    current.db on 2025-26 (from its session zip) rather than drop it."""
+    for archived in (None, {"1989", "2023"}):
+        source, why = nightly.plan_bill_source(
+            "20272028", "20252026", "20252026", lambda a=archived: a)
+        assert source == "law"
+        assert "deferred" in why
+
+
+def test_plan_rollover_blocked_when_no_outgoing_source_left():
+    with pytest.raises(nightly.RolloverBlocked, match="20252026"):
+        nightly.plan_bill_source(
+            "20272028", "20272028", "20252026", lambda: None)
+    # ...unless explicitly forced.
+    assert nightly.plan_bill_source(
+        "20272028", "20272028", "20252026", lambda: None,
+        allow_rollover=True)[0] == "daily"
+
+
+def test_plan_first_night_has_no_rollover():
+    assert nightly.plan_bill_source(
+        "20272028", "20252026", None, _never_called)[0] == "daily"
+
+
+def test_law_zip_session():
+    assert nightly.law_zip_session("pubinfo_2025.zip") == "20252026"
+    assert nightly.law_zip_session("pubinfo_2027.zip") == "20272028"
+    assert nightly.law_zip_session("weird.zip") is None
+
+
+def test_zip_bill_session(tmp_path, mini_zip):
+    assert nightly.zip_bill_session(mini_zip)
+    empty = tmp_path / "empty.zip"
+    import zipfile
+    with zipfile.ZipFile(empty, "w") as zf:
+        zf.writestr("BILL_TBL.dat", b"")
+    assert nightly.zip_bill_session(empty) is None
+    (tmp_path / "junk.zip").write_bytes(b"not a zip")
+    assert nightly.zip_bill_session(tmp_path / "junk.zip") is None
+
+
+def test_db_session(tmp_path):
+    import sqlite3
+    db = tmp_path / "current.db"
+    assert nightly.db_session(db) is None
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE meta(key PRIMARY KEY, value)")
+    con.execute("INSERT INTO meta VALUES ('session_year', '20252026')")
+    con.commit()
+    con.close()
+    assert nightly.db_session(db) == "20252026"
+
+
+def test_nightly_empty_daily_builds_bills_from_session_zip(tmp_path,
+                                                          monkeypatch):
+    seen = _nightly_harness(tmp_path, monkeypatch)
+    monkeypatch.setattr(nightly, "zip_bill_session", lambda p: None)
+    assert nightly.main() == 0
+    assert seen["bill_zip"] is None
+
+
+def test_nightly_rollover_blocked_exits_1_and_cleans_up(tmp_path,
+                                                        monkeypatch):
+    seen = _nightly_harness(tmp_path, monkeypatch)
+    monkeypatch.setattr(nightly, "detect_law_zip_name",
+                        lambda: "pubinfo_2027.zip")
+    monkeypatch.setattr(nightly, "zip_bill_session", lambda p: "20272028")
+    monkeypatch.setattr(nightly, "db_session", lambda p: "20252026")
+    assert nightly.main() == 1
+    assert not seen  # nothing built
+    assert not (tmp_path / "daily.zip").exists()
+
+
+def test_nightly_failed_gate_removes_scratch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    _nightly_harness(tmp_path, monkeypatch)
+    monkeypatch.setattr(nightly, "check_db",
+                        lambda *a, **k: SimpleNamespace(
+                            ok=False, checks=[], warnings=[],
+                            to_json=lambda: "{}"))
+    assert nightly.main() == 1
+    for name in ("daily.zip", "incremental.zip", "current.new.db"):
+        assert not (tmp_path / name).exists(), name
+
+
+def test_superseded_law_zip_removed(tmp_path, monkeypatch):
+    (tmp_path / "pubinfo_2025.zip").write_bytes(b"old")
+    (tmp_path / "pubinfo_2025.zip.lastmod").write_text("x")
+    _nightly_harness(tmp_path, monkeypatch)
+    monkeypatch.setattr(nightly, "detect_law_zip_name",
+                        lambda: "pubinfo_2027.zip")
+    monkeypatch.setattr(nightly, "zip_bill_session", lambda p: "20272028")
+    assert nightly.main() == 0
+    assert (tmp_path / "pubinfo_2027.zip").exists()
+    assert not (tmp_path / "pubinfo_2025.zip").exists()
+    assert not (tmp_path / "pubinfo_2025.zip.lastmod").exists()
 
 
 # --- r2sync etag sidecar -------------------------------------------------

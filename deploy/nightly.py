@@ -14,6 +14,17 @@ Last-Modified — immune to timezone/day-boundary arithmetic. The session
 zip name is auto-detected from the site index (``pubinfo_2025.zip`` →
 ``pubinfo_2027.zip`` at rollover) unless CA_LEGINFO_LAW_ZIP pins it.
 
+Session turnover (the two-year session ends Nov 30 of even years; the
+next convenes the first Monday of December): the daily zip goes empty
+between the two, so bills fall back to the weekly session zip and
+statutes keep updating. When the daily first carries the NEW session's
+bills, current.db rolls over to it — but only once archive.db (whose R2
+object carries a ``sessions`` metadata list, written by
+``deploy.publish_archive``) holds the outgoing session, so its bills
+never vanish from the server. Until then current.db stays on the old
+session, built from its session zip. ALLOW_SESSION_ROLLOVER=1 skips that
+guard.
+
 Exit code 0 only on a gated, uploaded artifact — Railway surfaces cron
 failures.
 """
@@ -25,15 +36,19 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 import time
 import urllib.request
+import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 from deploy import r2sync
+from ingest import datfile
 from ingest.build import build_current_db
 from ingest.sanity import check_db
+from ingest.tables import BILL_TABLES
 
 log = logging.getLogger("deploy.nightly")
 
@@ -152,6 +167,125 @@ def law_zip_modified(law_zip: Path) -> str | None:
     return dt.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 
+# ---------------------------------------------------------------------------
+# session turnover
+# ---------------------------------------------------------------------------
+
+class RolloverBlocked(RuntimeError):
+    """The new session can't replace the old one in current.db yet."""
+
+
+_BILL = next(t for t in BILL_TABLES if t.name == "bill")
+_SY_COL = _BILL.columns.index("session_year")
+
+
+def zip_bill_session(zip_path: Path) -> str | None:
+    """Newest session_year in the zip's BILL_TBL.dat, or None when the zip
+    carries no bill rows (or can't be read). Cheap: the bill table is a
+    few MB even in a full session zip."""
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            name = f"{_BILL.dat}.dat"
+            if name not in zf.namelist():
+                return None
+            rows = datfile.parse_bytes(zf.read(name))
+    except (zipfile.BadZipFile, OSError) as e:
+        log.warning("could not read bills from %s: %r", zip_path.name, e)
+        return None
+    years = [r[_SY_COL] for r in rows
+             if len(r) == len(_BILL.columns) and r[_SY_COL]]
+    return max(years) if years else None
+
+
+def law_zip_session(law_name: str) -> str | None:
+    """"pubinfo_2025.zip" -> "20252026"."""
+    m = re.fullmatch(r"pubinfo_(\d{4})\.zip", law_name)
+    return f"{m.group(1)}{int(m.group(1)) + 1}" if m else None
+
+
+def db_session(db: Path) -> str | None:
+    """session_year from a built current.db's meta, or None."""
+    if not db.exists():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            row = con.execute(
+                "SELECT value FROM meta WHERE key='session_year'").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        log.warning("could not read session from %s: %r", db, e)
+        return None
+    return row[0] if row and row[0] else None
+
+
+def archive_sessions() -> set[str] | None:
+    """Session start years archive.db holds, from the ``sessions`` user
+    metadata deploy.publish_archive puts on the R2 object. None when the
+    object or the metadata is absent (an archive published before this
+    marker existed — treated as not holding the outgoing session)."""
+    s3 = r2sync.client()
+    try:
+        head = s3.head_object(Bucket=r2sync.bucket(), Key="archive.db")
+    except Exception as e:  # noqa: BLE001 — missing object or transient
+        log.warning("archive.db metadata unavailable: %r", e)
+        return None
+    raw = (head.get("Metadata") or {}).get("sessions")
+    if not raw:
+        return None
+    return {y.strip() for y in raw.split(",") if y.strip()}
+
+
+def plan_bill_source(daily_sy: str | None, law_sy: str | None,
+                     prev_sy: str | None, archived, *,
+                     allow_rollover: bool = False) -> tuple[str, str]:
+    """Pick where tonight's bill tables come from: ("daily" | "law", why).
+
+    ``archived`` is a zero-arg callable returning archive_sessions() —
+    only consulted when a rollover is actually pending, so ordinary
+    nights make no extra R2 call. Raises RolloverBlocked when the new
+    session has arrived, the archive lacks the outgoing one, and no
+    source for the outgoing session's bills is left.
+    """
+    if daily_sy is None:
+        source, sy = "law", law_sy
+        why = ("daily zip carries no bill data (normal between sine die "
+               "and the new session) — bills from the weekly session zip")
+    else:
+        source, sy = "daily", daily_sy
+        why = "daily zip"
+    if not (prev_sy and sy and sy > prev_sy):
+        return source, why
+    # A rollover is pending: sy is a newer session than current.db's.
+    if allow_rollover:
+        return source, f"{why}; rollover {prev_sy} -> {sy} (forced)"
+    held = archived() or set()
+    if prev_sy[:4] in held:
+        return source, (f"{why}; rollover {prev_sy} -> {sy} — archive "
+                        f"already holds {prev_sy}")
+    if law_sy == prev_sy:
+        return "law", (f"rollover to {sy} deferred: archive.db does not "
+                       f"hold {prev_sy} yet — keeping {prev_sy} bills "
+                       "from its session zip")
+    raise RolloverBlocked(
+        f"session {sy} has started but archive.db does not hold {prev_sy} "
+        f"and the {prev_sy} session zip is no longer the law source — "
+        "publishing tonight would drop those bills. Add the session with "
+        "`python -m deploy.publish_archive`, or set "
+        "ALLOW_SESSION_ROLLOVER=1 to roll over anyway.")
+
+
+def remove_stale_law_zips(work: Path, keep: str) -> None:
+    """Delete superseded pubinfo_YYYY.zip copies (multi-GB each) from the
+    5 GB volume once the newer session zip is in place."""
+    for old in work.glob("pubinfo_[0-9][0-9][0-9][0-9].zip"):
+        if old.name != keep:
+            log.info("removing superseded %s", old.name)
+            old.unlink(missing_ok=True)
+            old.with_name(old.name + ".lastmod").unlink(missing_ok=True)
+
+
 def main() -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -171,10 +305,30 @@ def main() -> int:
                     "cached copy", e)
     law_modified = law_zip_modified(law_zip)
 
+    if law_zip.exists():
+        remove_stale_law_zips(work, keep=law_name)
+
     day, _ = freshest_daily()
     daily_zip = work / "daily.zip"
-    fetch(f"pubinfo_daily_{day}.zip", daily_zip)  # no bills, no build
     inc_zip = work / "incremental.zip"
+    out_tmp = work / "current.new.db"
+    try:
+        return _build_and_publish(work, t0, law_zip, law_modified, day,
+                                  daily_zip, inc_zip, out_tmp)
+    finally:
+        # ~1 GB of scratch on a 5 GB volume: never leave it behind, on
+        # failure least of all (a failed night must not shrink the room
+        # the next night has).
+        daily_zip.unlink(missing_ok=True)
+        inc_zip.unlink(missing_ok=True)
+        out_tmp.unlink(missing_ok=True)
+
+
+def _build_and_publish(work: Path, t0: float, law_zip: Path,
+                       law_modified: str | None, day: str,
+                       daily_zip: Path, inc_zip: Path | None,
+                       out_tmp: Path) -> int:
+    fetch(f"pubinfo_daily_{day}.zip", daily_zip)  # no bills, no build
     try:
         fetch(f"pubinfo_{day}.zip", inc_zip)
     except Exception as e:  # noqa: BLE001 — the incremental is optional
@@ -186,13 +340,23 @@ def main() -> int:
                     "building without it", day, e)
         inc_zip = None
 
-    out_tmp = work / "current.new.db"
+    previous = work / "current.db"
+    try:
+        source, why = plan_bill_source(
+            zip_bill_session(daily_zip), law_zip_session(law_zip.name),
+            db_session(previous), archive_sessions,
+            allow_rollover=os.environ.get("ALLOW_SESSION_ROLLOVER") == "1")
+    except RolloverBlocked as e:
+        log.error("ROLLOVER BLOCKED — artifact not built: %s", e)
+        return 1
+    log.info("bill source: %s (%s)", source, why)
+
     out_tmp.unlink(missing_ok=True)
     report = build_current_db(
-        law_zip, out_tmp, bill_zip=daily_zip, incremental_zip=inc_zip,
-        law_source_modified=law_modified)
+        law_zip, out_tmp,
+        bill_zip=daily_zip if source == "daily" else None,
+        incremental_zip=inc_zip, law_source_modified=law_modified)
 
-    previous = work / "current.db"
     sanity = check_db(out_tmp, previous if previous.exists() else None)
     for c in sanity.checks:
         if not c.ok:
@@ -207,6 +371,7 @@ def main() -> int:
     r2sync.upload(s3, out_tmp, "current.db")
     stamp = datetime.now(UTC).strftime("%Y%m%d")
     body = json.dumps({
+        "bill_source": {"source": source, "why": why},
         "report": json.loads(report.to_json()),
         "sanity": json.loads(sanity.to_json()),
     }).encode()
@@ -214,7 +379,6 @@ def main() -> int:
                   Key=f"reports/current-{stamp}.json", Body=body)
 
     os.replace(out_tmp, previous)  # becomes tomorrow's non-regression base
-    daily_zip.unlink(missing_ok=True)  # ~1 GB; no reason to keep it
     log.info("nightly complete in %.0f s (law %s, bills %s)",
              time.time() - t0, report.law_extract_date,
              report.bill_extract_date)

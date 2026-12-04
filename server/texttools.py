@@ -205,7 +205,7 @@ def _parse_us_date(text: str) -> datetime.date | None:
     are calendar dates with no timezone semantics; flattened lobs can
     wrap a date across a newline, so whitespace is normalized first."""
     try:
-        return datetime.datetime.strptime(  # noqa: DTZ007 — see above
+        return datetime.datetime.strptime(
             " ".join(text.split()), "%B %d, %Y").date()
     except ValueError:
         return None

@@ -78,10 +78,16 @@ def download(s3, key: str, dest: Path, *, only_if_changed: bool = True
     return True
 
 
-def upload(s3, src: Path, key: str) -> None:
-    """Multipart upload; atomic at the object level."""
+def upload(s3, src: Path, key: str, *,
+           metadata: dict[str, str] | None = None) -> None:
+    """Multipart upload; atomic at the object level. ``metadata`` lands as
+    S3 user metadata (x-amz-meta-*), readable with one HEAD."""
     src = Path(src)
     log.info("uploading %s (%d MB) -> r2://%s/%s",
              src, src.stat().st_size // 1_000_000, bucket(), key)
-    s3.upload_file(str(src), bucket(), key)
+    if metadata:
+        s3.upload_file(str(src), bucket(), key,
+                       ExtraArgs={"Metadata": metadata})
+    else:
+        s3.upload_file(str(src), bucket(), key)
     log.info("upload complete: %s", key)
