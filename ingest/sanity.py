@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,49 @@ _SPOT_CHECKS = (
 
 _PREV_TABLES = ("law_section", "bill", "bill_version", "bill_version_text",
                 "bill_history", "bill_analysis", "bill_section_ref")
+
+_FULL_FLOORS = {"law_section": 160_000, "bill": 1_000,
+                "bill_version": 1_000, "bill_version_text": 1_000,
+                "bill_history": 10_000, "bill_analysis": 1_000,
+                "bill_section_ref": 20_000, "bill_version_authors": 1_000}
+
+# A new two-year session convenes the first Monday of December of the
+# year before its name (2027-28 convenes Dec 2026) and starts with a
+# handful of organizing resolutions; the bill-introduction deadline is in
+# February. Until April 1 of its first named year the bill floors would
+# reject every honest artifact, so they drop to "at least one bill" —
+# the statute floors never relax, and within a session the 98%
+# non-regression check still guards the bill tables night to night.
+_EARLY_SESSION_FLOORS = {**{t: 0 for t in _FULL_FLOORS},
+                         "law_section": _FULL_FLOORS["law_section"],
+                         "bill": 1}
+
+# A bill source that falls back from the daily zip to the weekly session
+# zip (the daily goes empty between sine die and the new session) may
+# trail the previous night's daily-built data by a few days. Tolerated,
+# as a warning, up to this many days; anything older is a stale source.
+_FALLBACK_BILL_LAG_DAYS = 14
+
+_SESSION_ZIP = re.compile(r"^pubinfo_\d{4}\.zip$")
+
+
+def early_session(session_year: str | None,
+                  now: datetime.datetime) -> bool:
+    """True while ``session_year`` (e.g. "20272028") is in its first
+    months, before bill introductions reach production floors."""
+    if not session_year or not session_year[:4].isdigit():
+        return False
+    cutoff = datetime.datetime(int(session_year[:4]), 4, 1,
+                               tzinfo=datetime.UTC)
+    return now < cutoff
+
+
+def _parse_ts(val: str) -> datetime.datetime | None:
+    try:
+        return datetime.datetime.strptime(
+            val, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.UTC)
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass
@@ -78,10 +122,13 @@ def check_db(db: Path, previous: Path | None = None,
                   f"missing: {missing}" if missing else ""))
 
         # -- absolute floors ------------------------------------------
-        floors = {"law_section": 160_000, "bill": 1_000,
-                  "bill_version": 1_000, "bill_version_text": 1_000,
-                  "bill_history": 10_000, "bill_analysis": 1_000,
-                  "bill_section_ref": 20_000, "bill_version_authors": 1_000}
+        now = now or datetime.datetime.now(datetime.UTC)
+        floors = _FULL_FLOORS
+        if early_session(meta.get("session_year"), now):
+            floors = _EARLY_SESSION_FLOORS
+            add(Check("new-session bill floors", "warn", True,
+                      f"session {meta['session_year']} is in its first "
+                      "months; bill floors relaxed to >= 1 bill"))
         counts: dict[str, int] = {}
         for table, floor in floors.items():
             n = counts[table] = count(table) if table in tables else -1
@@ -211,7 +258,6 @@ def check_db(db: Path, previous: Path | None = None,
                       f"{n_fts} vs {counts.get('law_section')}"))
 
         # -- freshness (data timestamps, not build time) --------------
-        now = now or datetime.datetime.now(datetime.UTC)
         for key, days in (("law_extract_date", 40), ("bill_extract_date", 21)):
             val = meta.get(key)
             ok, detail = False, "missing"
@@ -242,27 +288,75 @@ def check_db(db: Path, previous: Path | None = None,
                     prev_tables = {r[0] for r in prev.execute(
                         """SELECT name FROM sqlite_master
                            WHERE type IN ('table','view')""")}
+                    prev_meta = (dict(prev.execute(
+                        "SELECT key, value FROM meta"))
+                        if "meta" in prev_tables else {})
+                    new_sy = meta.get("session_year", "")
+                    prev_sy = prev_meta.get("session_year", "")
+                    # Sessions only move forward. An artifact from an
+                    # older session than last night's is a stale or
+                    # misrouted source, never an update.
+                    add(Check("session_year not older than previous",
+                              "fail", not prev_sy or new_sy >= prev_sy,
+                              f"{new_sy or '(missing)'} vs {prev_sy}"))
+                    # At rollover the bill tables legitimately restart
+                    # from a handful of rows: comparing them with the
+                    # finished session would block every new-session
+                    # artifact. Statutes don't roll over and stay gated.
+                    rollover = bool(prev_sy and new_sy and new_sy > prev_sy)
                     for table in _PREV_TABLES:
+                        name = f"{table} >= 98% of previous"
                         if table not in prev_tables:
-                            add(Check(f"{table} >= 98% of previous", "warn",
-                                      False, "table missing in previous"))
+                            add(Check(name, "warn", False,
+                                      "table missing in previous"))
+                            continue
+                        if rollover and table != "law_section":
+                            add(Check(name, "warn", True,
+                                      f"skipped: session rollover "
+                                      f"{prev_sy} -> {new_sy}"))
                             continue
                         p = prev.execute(
                             f"SELECT count(*) FROM {table}").fetchone()[0]
                         n = counts.get(table) if table in counts else (
                             count(table) if table in tables else -1)
-                        add(Check(f"{table} >= 98% of previous", "fail",
-                                  n >= 0.98 * p, f"{n} vs {p}"))
-                    prev_meta = (dict(prev.execute(
-                        "SELECT key, value FROM meta"))
-                        if "meta" in prev_tables else {})
+                        add(Check(name, "fail", n >= 0.98 * p, f"{n} vs {p}"))
                     for key in ("law_extract_date", "bill_extract_date"):
                         a = meta.get(key, "")
                         b = prev_meta.get(key, "")
-                        add(Check(f"{key} not older than previous", "fail",
-                                  a >= b, f"{a} vs {b or '(missing)'}"))
+                        name = f"{key} not older than previous"
+                        detail = f"{a} vs {b or '(missing)'}"
+                        if a >= b:
+                            add(Check(name, "fail", True, detail))
+                        elif key == "bill_extract_date" and rollover:
+                            add(Check(name, "warn", True,
+                                      f"skipped: session rollover; {detail}"))
+                        elif (key == "bill_extract_date"
+                              and _bill_fallback_lag_ok(meta, prev_meta)):
+                            add(Check(name, "warn", False,
+                                      f"{detail} — bills came from the "
+                                      f"weekly session zip "
+                                      f"({meta.get('bill_source')}) because "
+                                      "the daily zip had none; within "
+                                      f"{_FALLBACK_BILL_LAG_DAYS}d"))
+                        else:
+                            add(Check(name, "fail", False, detail))
                 finally:
                     prev.close()
     finally:
         con.close()
     return rep
+
+
+def _bill_fallback_lag_ok(meta: dict, prev_meta: dict) -> bool:
+    """A same-session bill_extract_date regression is tolerable only when
+    this artifact's bills came from the weekly session zip, last night's
+    did not, and the gap is small."""
+    if not _SESSION_ZIP.match(meta.get("bill_source", "")):
+        return False
+    if _SESSION_ZIP.match(prev_meta.get("bill_source", "")):
+        return False
+    a = _parse_ts(meta.get("bill_extract_date", ""))
+    b = _parse_ts(prev_meta.get("bill_extract_date", ""))
+    if a is None or b is None:
+        return False
+    return (b - a) <= datetime.timedelta(days=_FALLBACK_BILL_LAG_DAYS)
