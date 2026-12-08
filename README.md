@@ -46,19 +46,31 @@ rebuilt nightly ([`deploy/`](deploy/)):
 A session ends Nov 30 of an even year; the next convenes the first
 Monday of December. In between, the daily zip carries no bills, so the
 nightly builds bills from the weekly session zip and statutes keep
-updating. When new-session bills appear, the nightly moves current.db
-to the new session only once `archive.db` holds the finished one, so
-its bills stay searchable. To add it (once the session zip has had its
-first Sunday refresh after Nov 30), on a machine with ~15 GB free and
-the `R2_*` variables set:
+updating. The nightly moves current.db to the new session only once
+`archive.db` holds the finished one, so its bills stay searchable.
+
+Add the finished session soon after Nov 30. In 2026 the new session's
+bills were in the daily zip the day after it convened (Dec 7), and the
+Legislature's next weekly refresh published `pubinfo_2027.zip` instead
+of refreshing `pubinfo_2025.zip`. From then on each nightly stops with
+"ROLLOVER BLOCKED", safely but without updating anything, until the
+archive holds the old session. The session zip is frozen before the
+session's end is processed, so `publish_archive` takes the final bill
+status and history from the last published current.db. Run it once a
+nightly has published bills extracted on or after Nov 30 (check
+`bill_extract_date` on `/health`). With the Railway CLI linked, the
+`nightly` service supplies the `R2_*` variables; you need ~15 GB free
+for the work directory:
 
     pip install -e '.[deploy]'
-    python -m deploy.publish_archive --session 2025
+    railway run --service nightly -- python -m deploy.publish_archive \
+        --session 2025 --work ~/ca-leginfo-archive-work --dry-run
+    # if verify passes, rerun without --dry-run
 
-The server picks up the new archive within 6 hours on its own (before
-it takes the rolled-over current.db); restarting the Railway `server`
-service loads it right away. Its volume needs room for two archives
-(~10 GB) during the swap.
+Then redeploy the Railway `server` service: a fresh container downloads
+the new archive as a single copy. Without a redeploy the server picks
+it up within 6 hours (before it takes the rolled-over current.db), but
+that swap needs room for two archives (~10 GB) on its disk.
 
 The feasibility spike that preceded the build is preserved in
 [`spike/`](spike/) — see [SPIKE_FINDINGS.md](SPIKE_FINDINGS.md).
