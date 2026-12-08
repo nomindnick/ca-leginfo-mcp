@@ -337,3 +337,120 @@ def test_missing_analysis_table_fails_unless_relaxed(bare_db):
     for name in ANALYSIS_CHECKS:
         assert name not in relaxed
     assert not relaxed["law_fts present"].ok
+
+
+# -- session turnover (Dec 2026: the gate blocked every night after the
+#    2025-26 session ended) -----------------------------------------------
+
+def _copy_with_meta(src: Path, dest: Path, sql: tuple[str, ...] = (),
+                    **meta: str) -> Path:
+    shutil.copy(src, dest)
+    con = sqlite3.connect(dest)
+    try:
+        for stmt in sql:
+            con.execute(stmt)
+        for key, value in meta.items():
+            con.execute("INSERT OR REPLACE INTO meta VALUES (?,?)",
+                        (key, value))
+        con.commit()
+    finally:
+        con.close()
+    return dest
+
+
+def test_rollover_skips_bill_regression_but_keeps_statutes_gated(
+        mini_db, tmp_path):
+    """2025-26 -> 2027-28: the new session's handful of bills must not be
+    compared with the finished session's thousands — but statutes don't
+    roll over, so a shrunken law_section still fails."""
+    new = _copy_with_meta(mini_db, tmp_path / "new.db",
+                          session_year="20272028")
+    prev = _copy_with_meta(
+        mini_db, tmp_path / "prev.db",
+        ("INSERT INTO bill SELECT * FROM bill",
+         "INSERT INTO bill_history SELECT * FROM bill_history",
+         "INSERT INTO law_section SELECT * FROM law_section"),
+        session_year="20252026", bill_extract_date="2099-01-01 00:00:00")
+    checks = by_name(check_db(new, previous=prev))
+    assert checks["session_year not older than previous"].ok
+    for name in ("bill >= 98% of previous",
+                 "bill_history >= 98% of previous",
+                 "bill_extract_date not older than previous"):
+        assert checks[name].ok and checks[name].level == "warn", name
+        assert "rollover" in checks[name].detail
+    law = checks["law_section >= 98% of previous"]
+    assert law.level == "fail" and not law.ok
+
+
+def test_older_session_than_previous_fails(mini_db, tmp_path):
+    prev = _copy_with_meta(mini_db, tmp_path / "prev.db",
+                           session_year="20272028")
+    check = by_name(check_db(mini_db, previous=prev))[
+        "session_year not older than previous"]
+    assert check.level == "fail" and not check.ok
+
+
+def test_same_session_bills_still_regression_gated(mini_db, tmp_path):
+    prev = _copy_with_meta(mini_db, tmp_path / "prev.db",
+                           ("INSERT INTO bill SELECT * FROM bill",))
+    checks = by_name(check_db(mini_db, previous=prev))
+    assert checks["bill >= 98% of previous"].level == "fail"
+    assert not checks["bill >= 98% of previous"].ok
+
+
+def _fallback_pair(mini_db, tmp_path, lag_days: int):
+    _law, bill_dt = _meta_dates(mini_db)
+    newer = (bill_dt + datetime.timedelta(days=lag_days)).strftime(
+        "%Y-%m-%d %H:%M:%S")
+    new = _copy_with_meta(mini_db, tmp_path / "new.db",
+                          bill_source="pubinfo_2025.zip")
+    prev = _copy_with_meta(mini_db, tmp_path / "prev.db",
+                           bill_source="daily.zip", bill_extract_date=newer)
+    return new, prev
+
+
+def test_session_zip_fallback_tolerates_a_short_bill_lag(mini_db, tmp_path):
+    """Between sine die and the new session the daily zip is empty, so
+    bills come from the weekly session zip — which may trail the last
+    daily-built artifact by a few days. Warned, not blocked."""
+    new, prev = _fallback_pair(mini_db, tmp_path, lag_days=3)
+    check = by_name(check_db(new, previous=prev))[
+        "bill_extract_date not older than previous"]
+    assert check.level == "warn" and not check.ok
+    assert "session zip" in check.detail
+
+
+def test_session_zip_fallback_long_lag_still_fails(mini_db, tmp_path):
+    new, prev = _fallback_pair(mini_db, tmp_path, lag_days=30)
+    check = by_name(check_db(new, previous=prev))[
+        "bill_extract_date not older than previous"]
+    assert check.level == "fail" and not check.ok
+
+
+def test_daily_source_bill_lag_still_fails(mini_db, tmp_path):
+    _law, bill_dt = _meta_dates(mini_db)
+    newer = (bill_dt + datetime.timedelta(days=1)).strftime(
+        "%Y-%m-%d %H:%M:%S")
+    new = _copy_with_meta(mini_db, tmp_path / "new.db",
+                          bill_source="daily.zip")
+    prev = _copy_with_meta(mini_db, tmp_path / "prev.db",
+                           bill_source="daily.zip", bill_extract_date=newer)
+    check = by_name(check_db(new, previous=prev))[
+        "bill_extract_date not older than previous"]
+    assert check.level == "fail" and not check.ok
+
+
+def test_new_session_relaxes_bill_floors_only(mini_db, tmp_path):
+    new = _copy_with_meta(mini_db, tmp_path / "new.db",
+                          session_year="20272028")
+    early = by_name(check_db(
+        new, now=datetime.datetime(2026, 12, 10, tzinfo=UTC)))
+    assert early["bill >= 1"].ok
+    assert early["bill_history >= 0"].ok
+    assert not early["law_section >= 160000"].ok  # statutes never relax
+    assert "new-session bill floors" in early
+
+    later = by_name(check_db(
+        new, now=datetime.datetime(2027, 4, 2, tzinfo=UTC)))
+    assert "bill >= 1000" in later and not later["bill >= 1000"].ok
+    assert "new-session bill floors" not in later

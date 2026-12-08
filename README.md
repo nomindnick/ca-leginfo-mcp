@@ -41,6 +41,25 @@ rebuilt nightly ([`deploy/`](deploy/)):
   pubinfo daily zip, gates it against last night's artifact, and
   uploads only on PASS. Simple per-client rate limiting on HTTP.
 
+### Session rollover (every two years)
+
+A session ends Nov 30 of an even year; the next convenes the first
+Monday of December. In between, the daily zip carries no bills, so the
+nightly builds bills from the weekly session zip and statutes keep
+updating. When new-session bills appear, the nightly moves current.db
+to the new session only once `archive.db` holds the finished one, so
+its bills stay searchable. To add it (once the session zip has had its
+first Sunday refresh after Nov 30), on a machine with ~15 GB free and
+the `R2_*` variables set:
+
+    pip install -e '.[deploy]'
+    python -m deploy.publish_archive --session 2025
+
+The server picks up the new archive within 6 hours on its own (before
+it takes the rolled-over current.db); restarting the Railway `server`
+service loads it right away. Its volume needs room for two archives
+(~10 GB) during the swap.
+
 The feasibility spike that preceded the build is preserved in
 [`spike/`](spike/) — see [SPIKE_FINDINGS.md](SPIKE_FINDINGS.md).
 
