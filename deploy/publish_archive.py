@@ -9,8 +9,10 @@ four R2_* variables set (the same values as on Railway)::
 
 What it does, in order — nothing on R2 changes until every check passes:
 
-1. Downloads archive.db from R2 into --work (skipped when the local copy's
-   ETag already matches).
+1. Downloads archive.db from R2 into --work — every run, even when a
+   local copy exists: an earlier dry run or failed verify leaves that
+   copy modified, and both the build and the "no session lost" check
+   must start from what R2 actually holds.
 2. Downloads pubinfo_<session>.zip from the Legislature (or uses --zip).
    Run it after the session zip's first Sunday refresh past sine die, so
    the final actions are in it.
@@ -25,8 +27,9 @@ What it does, in order — nothing on R2 changes until every check passes:
 
 The nightly reads that metadata: once it lists the outgoing session,
 current.db may roll over to the new one (see deploy/nightly.py). The
-server loads archive.db at boot, so restart the server service
-afterwards to pick it up.
+server's refresher installs the new archive.db within REFRESH_HOURS,
+ahead of any rolled-over current.db; restart the server service to
+load it right away.
 
 --dry-run stops after step 4.
 """
@@ -137,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     args.work.mkdir(parents=True, exist_ok=True)
     archive = args.work / "archive.db"
     s3 = r2sync.client()
-    r2sync.download(s3, "archive.db", archive)
+    r2sync.download(s3, "archive.db", archive, only_if_changed=False)
     before = archive_sessions_in(archive)
     log.info("archive currently holds %s", before)
 
@@ -162,8 +165,8 @@ def main(argv: list[str] | None = None) -> int:
             {"session_added": args.session, "sessions": sessions,
              "report": json.loads(report.to_json())},
             backup=not args.no_backup)
-    log.info("published archive.db with sessions %s — restart the server "
-             "service to load it", sessions)
+    log.info("published archive.db with sessions %s — the server loads "
+             "it within 6 h, or restart its service now", sessions)
     return 0
 
 

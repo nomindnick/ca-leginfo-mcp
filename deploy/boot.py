@@ -5,12 +5,15 @@ is large (4.7 GB) and optional — if the download fails the server starts
 anyway and the history tools state the gap (server/db.py re-checks the
 path per call, so a later successful sync is picked up live).
 
-A background thread re-checks current.db every REFRESH_HOURS (default 6)
-with a single conditional HEAD; when the nightly job has uploaded a new
-artifact it's swapped in atomically (tmp + os.replace) — the server's
-per-call read-only connections never notice. archive.db is only synced
-at boot: it changes rarely (pipeline fixes, biennial rollover), and a
-Railway redeploy re-runs boot.
+A background thread re-checks both artifacts every REFRESH_HOURS
+(default 6) with one conditional HEAD each; a changed artifact is
+swapped in atomically (tmp + os.replace) — the server's per-call
+read-only connections never notice. archive.db is checked first: after
+deploy.publish_archive adds a finished session, the next nightly rolls
+current.db over to the new session, and the server must hold the
+archive with the outgoing session before it serves that current.db.
+So a tick whose archive download fails also holds current.db back. The
+volume needs room for two archives during that swap.
 """
 
 from __future__ import annotations
@@ -46,10 +49,18 @@ def refresher(data_dir: Path, interval_hours: float) -> None:
         time.sleep(interval_hours * 3600)
         try:
             s3 = r2sync.client()
+            try:
+                if r2sync.download(s3, "archive.db",
+                                   data_dir / "archive.db"):
+                    log.info("archive.db refreshed from R2")
+            except Exception as e:  # noqa: BLE001 — retry next tick
+                # Don't swap current.db either: the archive we couldn't
+                # install may be the one a rolled-over current.db needs.
+                log.error("archive.db refresh failed (%r) — holding "
+                          "current.db too until it succeeds", e)
+                continue
             if r2sync.download(s3, "current.db", data_dir / "current.db"):
                 log.info("current.db refreshed from R2")
-            if not (data_dir / "archive.db").exists():
-                r2sync.download(s3, "archive.db", data_dir / "archive.db")
         except Exception as e:  # noqa: BLE001 — transient; retry next tick
             log.warning("refresh failed: %r", e)
 

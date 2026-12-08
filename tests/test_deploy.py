@@ -66,6 +66,9 @@ def _nightly_harness(tmp_path, monkeypatch, fetch=_default_fetch):
     monkeypatch.setattr(nightly, "freshest_daily", lambda: ("Mon", 0.0))
     monkeypatch.setattr(nightly, "zip_bill_session", lambda p: "20252026")
     monkeypatch.setattr(nightly, "archive_sessions", lambda: None)
+    (tmp_path / "current.db").write_bytes(b"last night")
+    monkeypatch.setattr(nightly, "db_session",
+                        lambda p: "20252026" if p.exists() else None)
     seen = {}
 
     def fake_build(law_zip, out, **kw):
@@ -210,9 +213,17 @@ def test_plan_rollover_blocked_when_no_outgoing_source_left():
         allow_rollover=True)[0] == "daily"
 
 
-def test_plan_first_night_has_no_rollover():
+def test_plan_unknown_previous_session_fails_closed():
+    """Review finding: with no readable previous current.db, the guard
+    used to assume "no rollover" and let a new-session build (with
+    early-session bill floors of 1) publish over the old session."""
+    for daily in ("20272028", "20252026", None):
+        with pytest.raises(nightly.RolloverBlocked, match="unknown"):
+            nightly.plan_bill_source(daily, "20252026", None,
+                                     _never_called)
     assert nightly.plan_bill_source(
-        "20272028", "20252026", None, _never_called)[0] == "daily"
+        "20272028", "20252026", None, _never_called,
+        allow_rollover=True)[0] == "daily"
 
 
 def test_law_zip_session():
@@ -228,8 +239,15 @@ def test_zip_bill_session(tmp_path, mini_zip):
     with zipfile.ZipFile(empty, "w") as zf:
         zf.writestr("BILL_TBL.dat", b"")
     assert nightly.zip_bill_session(empty) is None
+    # Unreadable is an error, not "no bills between sessions".
     (tmp_path / "junk.zip").write_bytes(b"not a zip")
-    assert nightly.zip_bill_session(tmp_path / "junk.zip") is None
+    with pytest.raises(RuntimeError, match="junk.zip"):
+        nightly.zip_bill_session(tmp_path / "junk.zip")
+    truncated = tmp_path / "truncated.zip"
+    truncated.write_bytes(mini_zip.read_bytes()[: mini_zip.stat().st_size
+                                                 // 2])
+    with pytest.raises(RuntimeError):
+        nightly.zip_bill_session(truncated)
 
 
 def test_db_session(tmp_path):
@@ -276,6 +294,68 @@ def test_nightly_failed_gate_removes_scratch(tmp_path, monkeypatch):
         assert not (tmp_path / name).exists(), name
 
 
+def test_nightly_restores_missing_current_db_from_r2(tmp_path,
+                                                     monkeypatch):
+    """Fresh volume: last night's artifact comes back from R2, so the
+    rollover guard and the sanity gate still have a previous build."""
+    seen = _nightly_harness(tmp_path, monkeypatch)
+    (tmp_path / "current.db").unlink()
+    pulled = []
+
+    def fake_download(s3, key, dest, *, only_if_changed=True):
+        pulled.append(key)
+        dest.write_bytes(b"from r2")
+        return True
+
+    monkeypatch.setattr(nightly.r2sync, "download", fake_download)
+    gate_prev = []
+    from types import SimpleNamespace
+    monkeypatch.setattr(nightly, "check_db", lambda out, prev: (
+        gate_prev.append(prev) or SimpleNamespace(
+            ok=True, checks=[], warnings=[], to_json=lambda: "{}")))
+    assert nightly.main() == 0
+    assert pulled == ["current.db"]
+    assert gate_prev == [tmp_path / "current.db"]
+    assert seen["bill_zip"] is not None
+
+
+def test_nightly_without_any_previous_refuses_new_session(tmp_path,
+                                                          monkeypatch):
+    seen = _nightly_harness(tmp_path, monkeypatch)
+    (tmp_path / "current.db").unlink()
+
+    def no_object(s3, key, dest, *, only_if_changed=True):
+        raise FileNotFoundError(key)
+
+    monkeypatch.setattr(nightly.r2sync, "download", no_object)
+    monkeypatch.setattr(nightly, "zip_bill_session", lambda p: "20272028")
+    assert nightly.main() == 1
+    assert not seen
+
+
+def test_fetch_rejects_truncated_download(tmp_path, monkeypatch):
+    import io
+
+    class Resp(io.BytesIO):
+        def __init__(self, body):
+            super().__init__(body)
+            self.headers = {"Content-Length": "100", "Last-Modified": ""}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(nightly.urllib.request, "urlopen",
+                        lambda req, timeout: Resp(b"x" * 40))
+    dest = tmp_path / "daily.zip"
+    with pytest.raises(OSError, match="truncated"):
+        nightly.fetch("pubinfo_daily_Mon.zip", dest)
+    assert not dest.exists()
+    assert not (tmp_path / "daily.zip.tmp").exists()
+
+
 def test_superseded_law_zip_removed(tmp_path, monkeypatch):
     (tmp_path / "pubinfo_2025.zip").write_bytes(b"old")
     (tmp_path / "pubinfo_2025.zip.lastmod").write_text("x")
@@ -283,6 +363,7 @@ def test_superseded_law_zip_removed(tmp_path, monkeypatch):
     monkeypatch.setattr(nightly, "detect_law_zip_name",
                         lambda: "pubinfo_2027.zip")
     monkeypatch.setattr(nightly, "zip_bill_session", lambda p: "20272028")
+    monkeypatch.setattr(nightly, "archive_sessions", lambda: {"2025"})
     assert nightly.main() == 0
     assert (tmp_path / "pubinfo_2027.zip").exists()
     assert not (tmp_path / "pubinfo_2025.zip").exists()
@@ -359,3 +440,49 @@ def test_rate_limit_client_key_from_forwarded_header():
              "client": ("10.0.0.9", 1234)}
     assert rl._client(scope) == "1.2.3.4"
     assert rl._client({"headers": [], "client": ("10.0.0.9", 1)}) == "10.0.0.9"
+
+
+# --- server refresher ----------------------------------------------------
+
+def _run_refresher(tmp_path, monkeypatch, download, ticks=2):
+    from deploy import boot
+
+    class Stop(Exception):
+        pass
+
+    n = {"sleeps": 0}
+
+    def sleep(_):
+        n["sleeps"] += 1
+        if n["sleeps"] > ticks:
+            raise Stop
+
+    monkeypatch.setattr(boot.time, "sleep", sleep)
+    monkeypatch.setattr(boot.r2sync, "client", lambda: object())
+    monkeypatch.setattr(boot.r2sync, "download", download)
+    with pytest.raises(Stop):
+        boot.refresher(tmp_path, 6)
+
+
+def test_refresher_installs_new_archive_before_current(tmp_path,
+                                                       monkeypatch):
+    """Review finding: archive.db used to sync only at boot, so after
+    publish_archive the server could serve a rolled-over current.db
+    beside an archive without the outgoing session."""
+    calls = []
+    _run_refresher(tmp_path, monkeypatch,
+                   lambda s3, key, dest: calls.append(key) or True)
+    assert calls == ["archive.db", "current.db"] * 2
+
+
+def test_refresher_holds_current_when_archive_fails(tmp_path, monkeypatch):
+    calls = []
+
+    def download(s3, key, dest):
+        calls.append(key)
+        if key == "archive.db":
+            raise OSError("No space left on device")
+        return True
+
+    _run_refresher(tmp_path, monkeypatch, download)
+    assert calls == ["archive.db", "archive.db"]

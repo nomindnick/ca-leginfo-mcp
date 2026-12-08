@@ -15,6 +15,7 @@ class _FakeS3:
     def __init__(self, remote: Path | None):
         self.remote = remote  # the "R2" archive.db
         self.uploads, self.copies, self.puts = [], [], []
+        self.downloads = 0
 
     # r2sync.download / remote_etag
     class exceptions:
@@ -24,6 +25,7 @@ class _FakeS3:
         return {"ETag": '"v1"'}
 
     def download_file(self, bucket, key, dest):
+        self.downloads += 1
         shutil.copy(self.remote, dest)
 
     # publish
@@ -71,6 +73,21 @@ def test_dry_run_uploads_nothing(r2_with_1989, archive_zips_dir, tmp_path):
         "--zip", str(archive_zips_dir / "pubinfo_1999.zip")])
     assert rc == 0
     assert not r2_with_1989.uploads and not r2_with_1989.copies
+
+
+def test_rerun_after_dry_run_starts_from_r2_copy(
+        r2_with_1989, archive_zips_dir, tmp_path):
+    """Review finding: the dry run modified the local archive.db but its
+    .etag sidecar still matched R2, so the real run skipped the download
+    and published (and verified against) the stale local build."""
+    work = tmp_path / "w"
+    argv = ["--session", "1999", "--work", str(work), "--workers", "2",
+            "--zip", str(archive_zips_dir / "pubinfo_1999.zip")]
+    assert publish_archive.main([*argv, "--dry-run"]) == 0
+    assert publish_archive.main(argv) == 0
+    s3 = r2_with_1989
+    assert s3.downloads == 2
+    assert s3.uploads == [("archive.db", {"sessions": "1989,1999"})]
 
 
 def test_broken_session_zip_blocks_upload(r2_with_1989, tmp_path):

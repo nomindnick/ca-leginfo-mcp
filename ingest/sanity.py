@@ -262,14 +262,12 @@ def check_db(db: Path, previous: Path | None = None,
             val = meta.get(key)
             ok, detail = False, "missing"
             if val:
-                try:
-                    dt = datetime.datetime.strptime(
-                        val, "%Y-%m-%d %H:%M:%S").replace(
-                            tzinfo=datetime.UTC)
+                dt = _parse_ts(val)
+                if dt is None:
+                    detail = f"unparseable: {val}"
+                else:
                     age = (now - dt).days
                     ok, detail = age <= days, f"{val} ({age}d old)"
-                except ValueError:
-                    detail = f"unparseable: {val}"
             add(Check(f"{key} within {days}d", "warn", ok, detail))
 
         # -- non-regression vs previous artifact ----------------------

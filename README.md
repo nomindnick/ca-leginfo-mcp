@@ -55,7 +55,10 @@ the `R2_*` variables set:
     pip install -e '.[deploy]'
     python -m deploy.publish_archive --session 2025
 
-Then restart the Railway `server` service so it loads the new archive.
+The server picks up the new archive within 6 hours on its own (before
+it takes the rolled-over current.db); restarting the Railway `server`
+service loads it right away. Its volume needs room for two archives
+(~10 GB) during the swap.
 
 The feasibility spike that preceded the build is preserved in
 [`spike/`](spike/) — see [SPIKE_FINDINGS.md](SPIKE_FINDINGS.md).

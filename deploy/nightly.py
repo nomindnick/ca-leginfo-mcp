@@ -123,10 +123,16 @@ def fetch(name: str, dest: Path, *, conditional: bool = False) -> bool:
     tmp = dest.with_name(dest.name + ".tmp")
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
+            got = 0
             with open(tmp, "wb") as f:
                 while chunk := resp.read(1 << 22):
                     f.write(chunk)
+                    got += len(chunk)
             lm = resp.headers.get("Last-Modified", "")
+            want = resp.headers.get("Content-Length")
+            if want is not None and want.isdigit() and int(want) != got:
+                raise OSError(f"{name}: truncated download ({got} of "
+                              f"{want} bytes)")
     except urllib.error.HTTPError as e:
         tmp.unlink(missing_ok=True)
         if e.code == 304:
@@ -181,8 +187,12 @@ _SY_COL = _BILL.columns.index("session_year")
 
 def zip_bill_session(zip_path: Path) -> str | None:
     """Newest session_year in the zip's BILL_TBL.dat, or None when the zip
-    carries no bill rows (or can't be read). Cheap: the bill table is a
-    few MB even in a full session zip."""
+    carries no bill rows. Cheap: the bill table is a few MB even in a
+    full session zip.
+
+    A zip that can't be read raises: a truncated or corrupt download
+    must fail the night, not pass for the empty between-sessions daily
+    (which would quietly swap in week-old bills from the session zip)."""
     try:
         with zipfile.ZipFile(zip_path) as zf:
             name = f"{_BILL.dat}.dat"
@@ -190,8 +200,8 @@ def zip_bill_session(zip_path: Path) -> str | None:
                 return None
             rows = datfile.parse_bytes(zf.read(name))
     except (zipfile.BadZipFile, OSError) as e:
-        log.warning("could not read bills from %s: %r", zip_path.name, e)
-        return None
+        raise RuntimeError(
+            f"could not read bills from {zip_path.name}: {e!r}") from e
     years = [r[_SY_COL] for r in rows
              if len(r) == len(_BILL.columns) and r[_SY_COL]]
     return max(years) if years else None
@@ -246,7 +256,8 @@ def plan_bill_source(daily_sy: str | None, law_sy: str | None,
     only consulted when a rollover is actually pending, so ordinary
     nights make no extra R2 call. Raises RolloverBlocked when the new
     session has arrived, the archive lacks the outgoing one, and no
-    source for the outgoing session's bills is left.
+    source for the outgoing session's bills is left — and when
+    ``prev_sy`` is unknown, since then a rollover can't be ruled out.
     """
     if daily_sy is None:
         source, sy = "law", law_sy
@@ -255,6 +266,14 @@ def plan_bill_source(daily_sy: str | None, law_sy: str | None,
     else:
         source, sy = "daily", daily_sy
         why = "daily zip"
+    if prev_sy is None and not allow_rollover:
+        # No readable last-published current.db (main() already tried
+        # R2). Fail closed: guessing "no rollover" here is exactly how
+        # a new-session build would slip past the guard.
+        raise RolloverBlocked(
+            "the previous current.db's session is unknown (none locally "
+            "or on R2, or unreadable), so a session rollover can't be "
+            "ruled out. Set ALLOW_SESSION_ROLLOVER=1 for a first build.")
     if not (prev_sy and sy and sy > prev_sy):
         return source, why
     # A rollover is pending: sy is a newer session than current.db's.
@@ -341,6 +360,17 @@ def _build_and_publish(work: Path, t0: float, law_zip: Path,
         inc_zip = None
 
     previous = work / "current.db"
+    if not previous.exists():
+        # Fresh or replaced volume: last night's artifact is on R2. It's
+        # both the rollover guard's notion of the current session and
+        # the sanity gate's non-regression base.
+        try:
+            r2sync.download(r2sync.client(), "current.db", previous,
+                            only_if_changed=False)
+            log.info("no local current.db — restored last published "
+                     "artifact from R2")
+        except Exception as e:  # noqa: BLE001 — guard fails closed below
+            log.warning("could not restore current.db from R2: %r", e)
     try:
         source, why = plan_bill_source(
             zip_bill_session(daily_zip), law_zip_session(law_zip.name),
